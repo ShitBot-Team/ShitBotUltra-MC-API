@@ -60,7 +60,12 @@ final class ActionDispatcher {
         String key = Protocol.id(Wire.string(envelope, "idempotency_key"), "idempotency key");
         long timeout = Wire.integer(envelope, "timeout_ms", 1, 30000);
         Instant deadline = Wire.instant(envelope, "deadline");
-        JsonData data = Wire.data(Wire.object(envelope.get("payload")));
+        JsonData data;
+        try { data = Wire.data(Wire.object(envelope.get("payload"))); }
+        catch (RuntimeException invalidPayload) {
+            host.reply(epoch, type, requestId, null, "INVALID_INPUT");
+            return;
+        }
         int inputBytes = data.source().getBytes(StandardCharsets.UTF_8).length;
         String hash = digest(data.source());
         clean();
@@ -81,7 +86,14 @@ final class ActionDispatcher {
         try { budget = Math.min(timeout, Duration.between(Instant.now(), deadline.plusSeconds(30)).toMillis()); }
         catch (ArithmeticException | java.time.DateTimeException e) { host.reply(epoch, type, requestId, null, "INVALID_INPUT"); return; }
         if (budget <= 0) { host.reply(epoch, type, requestId, null, "DEADLINE_EXCEEDED"); return; }
-        validatePayload(type, data);
+        try { validatePayload(type, data); }
+        catch (RuntimeException invalidPayload) {
+            String code = invalidPayload instanceof BridgeException
+                    && "IDENTITY_CONFLICT".equals(((BridgeException) invalidPayload).code())
+                    ? "IDENTITY_CONFLICT" : "INVALID_INPUT";
+            host.reply(epoch, type, requestId, null, code);
+            return;
+        }
         Entry entry = new Entry(key, type, hash, epoch, budget, deadline, inputBytes);
         entry.requestIds.add(requestId); requestKeys.put(requestId, key); cache.put(key, entry); running++; pendingBytes += inputBytes;
         entry.timer = timers.schedule(() -> host.post(() -> finish(entry, null, entry.invoked.get() ? "RESULT_UNKNOWN" : "DEADLINE_EXCEEDED")), budget, TimeUnit.MILLISECONDS);

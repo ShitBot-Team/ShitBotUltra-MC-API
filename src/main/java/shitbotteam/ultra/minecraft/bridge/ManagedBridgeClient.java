@@ -83,9 +83,10 @@ public final class ManagedBridgeClient implements BridgeClient {
         long sequence;
         ScheduledFuture<?> timer;
         boolean finished;
-        final long expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        Event(CompletableFuture<EventReceipt> future, String type, JsonElement payload, int bytes, boolean recovery) {
+        final long expires;
+        Event(CompletableFuture<EventReceipt> future, String type, JsonElement payload, int bytes, boolean recovery, long expires) {
             this.future = future; this.type = type; this.payload = payload; this.bytes = bytes; this.recovery = recovery;
+            this.expires = expires;
         }
         boolean membership() { return type.equals("player.joined") || type.equals("player.left") || type.equals("players.snapshot"); }
     }
@@ -297,7 +298,7 @@ public final class ManagedBridgeClient implements BridgeClient {
             Event e = it.next();
             if (e.membership()) { it.remove(); coveredBySnapshot.add(e); }
         }
-        Event snapshot = new Event(null, "players.snapshot", payload, 0, true);
+        Event snapshot = new Event(null, "players.snapshot", payload, 0, true, 0);
         transmitEvent(a, snapshot);
         for (Event e : coveredBySnapshot) e.sequence = snapshot.sequence;
     }
@@ -384,6 +385,7 @@ public final class ManagedBridgeClient implements BridgeClient {
     private CompletableFuture<EventReceipt> event(String type, JsonData payload) {
         JsonElement body = Wire.object(payload);
         int bytes = payload.source().getBytes(StandardCharsets.UTF_8).length;
+        long expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         CompletableFuture<EventReceipt> future = operation();
         if (future.isDone()) return future;
         Attempt submittedOn = current;
@@ -393,9 +395,11 @@ public final class ManagedBridgeClient implements BridgeClient {
             ConnectionState state = status.state();
             if (stopping.get() || submittedOn == null || submittedOn != current || (state != ConnectionState.READY && state != ConnectionState.SYNCHRONIZING)) { settle(future, null, error("NODE_OFFLINE")); return; }
             if (future.isCancelled()) { settle(future, null, error("CANCELED")); return; }
+            long remaining = expires - System.nanoTime();
+            if (remaining <= 0) { settle(future, null, error("DEADLINE_EXCEEDED")); return; }
             if (eventCount >= MAX_PENDING || eventBytes + bytes > MAX_BUFFER_BYTES) { settle(future, null, error("BUSY")); return; }
-            Event e = new Event(future, type, body, bytes, false); eventCount++; eventBytes += bytes;
-            e.timer = timers.schedule(() -> post(() -> expireEvent(e)), 15, TimeUnit.SECONDS);
+            Event e = new Event(future, type, body, bytes, false, expires); eventCount++; eventBytes += bytes;
+            e.timer = timers.schedule(() -> post(() -> expireEvent(e)), remaining, TimeUnit.NANOSECONDS);
             if (state == ConnectionState.SYNCHRONIZING) buffered.addLast(e);
             else transmitEvent(current, e);
         })) { queuedBytes.addAndGet(-bytes); rejectSubmission(future, stopping.get() ? "CLIENT_CLOSED" : "BUSY"); }
