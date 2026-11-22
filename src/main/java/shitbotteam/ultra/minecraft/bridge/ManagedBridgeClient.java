@@ -95,8 +95,11 @@ public final class ManagedBridgeClient implements BridgeClient {
         timers.setRemoveOnCancelPolicy(true);
         timers.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
         timers.setContinueExistingPeriodicTasksAfterShutdownPolicy(false);
+        if (options.statusListener != null) onStatus(options.statusListener);
     }
 
+    @Override public IdentityMode identityMode() { return options.identityMode; }
+    @Override public Duration requestTimeout() { return options.requestTimeout; }
     @Override public CompletableFuture<ConnectionStatus> start() {
         if (started.compareAndSet(false, true)) loop.start();
         return ready;

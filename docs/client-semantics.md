@@ -4,7 +4,7 @@
 
 ## 生命周期与鉴权
 
-构造 `ClientOptions` 和 `ManagedBridgeClient` 不连接网络。首次 `start()` 启动一套受管理的后台资源，返回第一次 READY 的 future；重复调用不建立第二条连接。首次连接失败会自动退避重试，首次 READY 前的 future 不设额外总等待期限；宿主自行限制等待，放弃时调用 close。
+`BridgeClient.builder().buildClient()` 或构造 `ClientOptions` / `ManagedBridgeClient` 不连接网络；`.connect()` 会立即调用 start，但仍异步返回。首次 `start()` 启动一套受管理的后台资源，返回第一次 READY 的 future；重复调用不建立第二条连接。首次连接失败会自动退避重试，首次 READY 前的 future 不设额外总等待期限；宿主自行限制等待，放弃时调用 close。
 
 `close()` 非阻塞且可重复；即使尚未 start 也会完成关闭。`whenClosed()` 表示协议循环结束、网络取消和自有执行器关闭已发起，不能据此认为外部平台调度的任务被强制终止。客户端关闭或永久失败后重新创建实例才可恢复。实例从创建到关闭保持同一个 boot ID；普通重连复用实例。重新创建客户端视作游戏接入实例重新启动，内存去重记录不延续，不能重试旧的未知动作。
 
@@ -16,7 +16,7 @@
 
 ## 请求、取消与线程
 
-普通请求仅在 READY 执行，超时参数为 1 毫秒至 30 秒；期限包括在客户端队列中等待的时间。服务未就绪或已关闭返回 NODE_OFFLINE / CLIENT_CLOSED，容量不足返回 BUSY。参数 / JSON 形状错误可在方法调用时直接抛出 IllegalArgumentException 或 BridgeException。
+普通请求仅在 READY 执行，默认预算 3 秒，可在 builder 配置一次或逐次显式覆盖，范围为 1 毫秒至 30 秒；期限包括在客户端队列中等待的时间。服务未就绪或已关闭返回 NODE_OFFLINE / CLIENT_CLOSED，容量不足返回 BUSY。参数 / JSON 形状错误可在方法调用时直接抛出 IllegalArgumentException 或 BridgeException。
 
 连接断开时不把旧队列带到新会话。发送后没有确定答复，统一报告 RESULT_UNKNOWN；当前客户端不自动重试请求。远端业务错误保留公开 code / message，原始网络异常、Token、聊天或背包内容不写入状态日志。
 

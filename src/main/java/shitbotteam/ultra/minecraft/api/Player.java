@@ -8,6 +8,13 @@ public final class Player {
     private final String name;
     private final String uuid;
     private final IdentityMode identityMode;
+    public static Player offline(String name) { return new Player(name, "", IdentityMode.OFFLINE); }
+    public static Player online(String name, java.util.UUID uuid) {
+        return new Player(name, Objects.requireNonNull(uuid, "uuid").toString(), IdentityMode.ONLINE);
+    }
+    public static Player forwarded(String name, java.util.UUID uuid) {
+        return new Player(name, Objects.requireNonNull(uuid, "uuid").toString(), IdentityMode.FORWARDED);
+    }
     public Player(String name, String uuid, IdentityMode identityMode) {
         Protocol.text(name, "player name", 256);
         Protocol.id(name, "player name");

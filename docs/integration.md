@@ -1,51 +1,119 @@
-# 平台接入与内嵌依赖
+# 内嵌到你的插件
 
-使用顺序为：配置节点 → 注册能力和快照提供器 → 建立客户端 → 监听平台事件 → 停服时 close。你的插件是宿主，本库被打包进宿主 JAR。
+本项目是库。服务器加载你的 Bukkit / Paper / Velocity 等插件，宿主把本库及传递依赖打入自己的 JAR，创建并关闭自己的客户端。
 
-## 配置与依赖
+## Maven 依赖与打包
 
-Core 节点配置的 id、network_id、server_id、identity_mode 与客户端选项必须一致。节点 Token 与管理 Token 分离。权威节点提供 SnapshotProvider，并在 Core 中设置 session_authority。负责登录拦截的节点还要匹配 login_gate。
+在宿主 POM 中添加普通编译依赖，不使用 provided / compileOnly：
 
-API 可运行目标为 Java 8；现代平台可以使用自己的较新 JRE。旧版本游戏平台是否真的支持目标 Java / TLS / 依赖，需维护者自行验证，不能从 source release=8 推断所有平台兼容。
+```xml
+<dependency>
+  <groupId>shitbotteam.ultra</groupId>
+  <artifactId>ultra-minecraft-api</artifactId>
+  <version>0.2.0-SNAPSHOT</version>
+</dependency>
+```
 
-宿主使用普通编译依赖 `shitbotteam.ultra:ultra-minecraft-api:0.2.0-SNAPSHOT`，通过 Shade / Shadow 将本库和 Gson、OkHttp、Okio、Kotlin 等传递依赖一并打入插件，按宿主私有包名重定位。本库不放进服务器 plugins 目录，也不用写入 plugin.yml 的 depend。一个 Core 节点由一个宿主客户端持有，同一宿主的监听器复用该实例。若其他插件需要复用连接，由宿主另行定义公共服务，不暴露私有重定位的类型。
+这个版本尚未发布到公共仓库；先由维护者安装到本地仓库或发布到自己的 Maven 仓库，再由宿主解析。这里不提供虚构的远程仓库地址，也不使用会丢失传递依赖的 systemPath。
 
-没有远程仓库地址或已发布 release 的承诺；先在维护者自己的发布流程中生成、核对并发布固定版本，再让平台模块锁定该版本。
+宿主使用 Shade / Shadow 一次完成打包与重定位。例如，以下插件段加入宿主现有的 `build/plugins`，将 `example.myplugin` 换成自己的唯一包名：
 
-## 当前接口映射
+```xml
+<plugin>
+  <groupId>org.apache.maven.plugins</groupId>
+  <artifactId>maven-shade-plugin</artifactId>
+  <version>3.6.2</version>
+  <executions>
+    <execution>
+      <phase>package</phase>
+      <goals><goal>shade</goal></goals>
+      <configuration>
+        <createDependencyReducedPom>false</createDependencyReducedPom>
+        <minimizeJar>false</minimizeJar>
+        <relocations>
+          <relocation><pattern>shitbotteam.ultra.minecraft</pattern><shadedPattern>example.myplugin.internal.ultra</shadedPattern></relocation>
+          <relocation><pattern>com.google.gson</pattern><shadedPattern>example.myplugin.internal.gson</shadedPattern></relocation>
+          <relocation><pattern>okhttp3</pattern><shadedPattern>example.myplugin.internal.okhttp3</shadedPattern></relocation>
+          <relocation><pattern>okio</pattern><shadedPattern>example.myplugin.internal.okio</shadedPattern></relocation>
+          <relocation><pattern>kotlin</pattern><shadedPattern>example.myplugin.internal.kotlin</shadedPattern></relocation>
+        </relocations>
+        <filters>
+          <filter>
+            <artifact>*:*</artifact>
+            <excludes>
+              <exclude>META-INF/*.SF</exclude>
+              <exclude>META-INF/*.RSA</exclude>
+              <exclude>META-INF/*.DSA</exclude>
+              <exclude>module-info.class</exclude>
+              <exclude>META-INF/versions/**/module-info.class</exclude>
+            </excludes>
+          </filter>
+        </filters>
+        <transformers>
+          <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+          <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheNoticeResourceTransformer"/>
+        </transformers>
+      </configuration>
+    </execution>
+  </executions>
+</plugin>
+```
 
-| Java 调用 / 注册 | Bridge type | 说明 |
-| --- | --- | --- |
-| authorize(player, timeout) | login.authorize | 异步登录决策，拒绝可能包含一次性验证码 |
-| binding(name, timeout) | binding.get | 查询白名单 / 是否绑定，NOT_FOUND 是业务错误 |
-| chat(message) | chat.message | 玩家聊天；保留非空 origin_id 防止回环 |
-| joined / left | player.joined / player.left | 由会话权威节点按顺序发布 |
-| players | players.snapshot | 主动一致性快照；重连的强制快照由 SnapshotProvider 管理 |
-| inventory(snapshot) | inventory.snapshot | 上报已采集快照，不在网络线程读取游戏背包 |
-| serverReady | server.ready | 游戏实际就绪时上报；Core 按 boot ID 去重 |
-| action(CHAT_SEND, handler) | chat.send | 广播；传递 origin_id 到游戏聊天转发协作层 |
-| action(PLAYER_KICK, handler) | player.kick | 在正确玩家 / 区域线程执行 |
-| action(COMMAND_EXECUTE, handler) | command.execute | 游戏控制台命令，绝不能传给系统 shell |
-| action(INVENTORY_READ, handler) | inventory.read | 返回同一玩家的 InventorySnapshot |
-| action(TPS_READ, handler) | tps.read | 返回实际 ServerPerformance；不支持时不注册 |
-| action(PERMISSION_CHECK / PLACEHOLDER_RESOLVE, handler) | 同名 | 平台自定 JSON 形状，Core 透传授权请求 |
+打包规则依据 Maven 官方的[类重定位](https://maven.apache.org/plugins/maven-shade-plugin/examples/class-relocation.html)与[资源合并](https://maven.apache.org/plugins/maven-shade-plugin/examples/resource-transformers.html)说明。库的 LICENSE 和来源说明保存在 `META-INF/shitbotultra/`，宿主保留所有适用的第三方许可及通知。不要只复制本库类而遗漏 Gson、OkHttp、Okio、Kotlin 的传递依赖。宿主自己的 Bukkit 等平台 API 仍按其平台规则使用 provided / compileOnly。
 
-通用 request 保留扩展通道，不会让 Core 自动拥有新能力。社交消息发送、图片渲染与绑定写操作需要将来明确扩展 Core 的游戏端协议；此版本不从游戏端转用管理员 API。
+Java 源码仍正常 import 原包名，重定位由打包过程改写引用。库本身不放进 `plugins/`，也不用写进 `plugin.yml` 的 `depend`；`plugin.yml` 只声明你自己的宿主插件。若用 Gradle，使用 implementation 并配置 Shadow 的等价重定位和服务资源合并。
 
-## 登录与平台线程
+一个 Core 节点只能同时有一个连接。每个宿主可以内嵌私有依赖，但不同宿主独立连接时应各自配置 Core 节点和 Token。不要为不同插件临时生成节点，也不要让多个插件争抢同一节点。希望复用连接的扩展应调用宿主另行设计的公共服务，不能把各自私有重定位后的 BridgeClient 当作相同类型交换。
 
-登录事件必须使用平台支持的异步 / 挂起机制，不能在主线程同步等待 authorize。future 出错时由平台明确决定离线策略，建议拒绝新的登录并提示 Core 不可用；不要把异常转成 allowed=true。验证码只显示给相关玩家，不写日志。
+## 一次配置，直接调用
 
-普通 Bukkit 与代理的平台调度不同，Folia 还区分实体 / 区域 / 全局调度。客户端不做这些平台判断。handler 接到请求后返回 stage，实际任务在正确线程执行，执行前检查取消令牌；此后发生异常或不确定结果应保留 RESULT_UNKNOWN。
+入口为 `BridgeClient.builder()`，每个配置方法接收一个值。端点、node、network、server、identityMode、token 必填，不隐式猜测服务器身份。token 可传字符串或返回缓存凭据的 Supplier；后者在重连时重新读取。
 
-对聊天回环，可以在平台转发层标记 Core 广播产生的事件，并回传相同 origin_id。不要仅依赖文本相同判断来源，也不要把所有玩家输入都标成 Core 来源。
+`.connect()` 创建并异步启动客户端；`.buildClient()` 只创建，适合先登记订阅再 `.start()`。`.start()` 返回首次 READY，重复调用复用已有连接。网络未就绪时业务调用明确失败，库不会离线积攒聊天。
 
-## 快照与占位符
+| 常用调用 | 对应操作 |
+| --- | --- |
+| `bridge.player(name).login()` | 离线网络登录授权 |
+| `bridge.player(name, uuid).login()` | 使用配置中的身份模式和该 UUID 授权 |
+| `bridge.player(name, uuid).binding()` | 查询该网络内的绑定 / 白名单 |
+| `bridge.player(name, uuid).chat(text)` | 转发原生游戏聊天 |
+| `bridge.player(name, uuid).chat(text, originId)` | 保留 Core 消息来源以防回环 |
+| `bridge.player(name, uuid).joined()` / `.left()` | 上报玩家进退 |
+| `bridge.player(name, uuid).inventory(data)` | 上报刚采集的 JSON 背包数据，自动附加采集时间和玩家 |
+| `bridge.players(players)` | 提交完整在线快照 |
+| `bridge.serverReady()` | 平台实际就绪后上报 |
 
-SnapshotProvider 的顺序约束见[客户端语义](client-semantics.md)。完整示例在 [PlatformBridge.java](../examples/PlatformBridge.java)，其中 Platform 是必须由真实插件实现的接入边界，不是内置 Bukkit 适配器。
+这些返回 CompletableFuture，不会同步等待网络。名字单参数仅限 OFFLINE；ONLINE / FORWARDED 缺少 UUID 会立即拒绝。不会自动把名字推导成正版 UUID。快照可用 `bridge.player(name, uuid).identity()` 取得平台中立 Player。
 
-同步 PAPI 只读取 ExpiringValue / 平台缓存。由独立异步流程调用 binding / 其他可用方法更新快照，TTL 到期或身份发生变化时使其失效。缓存未命中显示未知 / 空值，不在占位符回调内 get / join 网络 future。ExpiringValue 只保存你给的对象，调用者必须保证该对象不可变。
+普通请求超时默认 3 秒，可通过 `.requestTimeout(Duration.ofSeconds(5))` 配置一次。仍可使用 `authorize(player, timeout)`、`binding(name, timeout)`、`request(type, payload, timeout)` 覆盖单次预算。
 
-## 维护者后续验证
+## 注册游戏能力
 
-本次只检查源码、Java 8 语法、模块依赖方向、协议来源摘要及 patch 重放。编译、自动化测试、真实 WebSocket、Token 轮换、断线快照、各平台线程规则、关闭与类加载冲突均需维护者自行验证。没有添加自动运行的测试或 CI。
+| 注册方法 | 回调参数 / 返回值 |
+| --- | --- |
+| `onChat` | GameBroadcast、CancellationToken → CompletionStage<Void> |
+| `onKick` | GameKick、CancellationToken → CompletionStage<Void> |
+| `onCommand` | GameCommand、CancellationToken → CompletionStage<Void> |
+| `onInventory` | Player、CancellationToken → CompletionStage<InventorySnapshot> |
+| `onPerformance` | CancellationToken → CompletionStage<ServerPerformance> |
+| `action` | 高级 ActionRequest → CompletionStage<JsonData> |
+
+库负责标准 JSON 编解码，Void 成功结果自动写为协议 null。背包必须属于请求的同一 Player；TPS 来自游戏平台，无法测量时保持 null。`ServerPerformance.builder().tps(...).onlinePlayers(...).maxPlayers(...).build()` 不用再写九个位置参数。
+
+permission.check / placeholder.resolve 的 JSON 形状由平台约定，可使用高级 action；Core 只透传授权请求。不要用成功空值冒充实际不支持的能力。不注册的能力不会对 Core 宣称支持。
+
+回调在库工作线程进入，必须立即返回 stage，并将游戏操作调度到 Bukkit 主线程或对应的 Folia 实体 / 区域线程；在真正执行前检查取消令牌。只有确定没有执行任何副作用时才用 ActionRejectedException；执行过程中出错保留 RESULT_UNKNOWN。控制台命令只能传给游戏命令 API。
+
+## Bukkit 示例与登录
+
+[完整 Bukkit 宿主示例](../examples/BukkitHost.java)展示配置读取、快照、聊天 / 玩家事件、广播 / 踢人 / 命令和关闭。示例属于你的插件代码，不会作为本库源码或平台入口被打包；需宿主自行提供插件描述和 Bukkit 依赖。其调度方式适用于普通 Bukkit / Spigot / Paper，Folia 和代理平台使用自己的调度器。
+
+示例仅在 Bukkit 的异步预登录事件中做有上限等待，以便事件结束前写回登录决策；游戏主线程绝不等待网络。若平台提供挂起登录机制则优先使用异步完成。错误时明确拒绝登录，不将网络异常变成允许；验证码只显示给对应玩家，不写日志。
+
+SnapshotProvider、快照提交与 joined / left 必须使用同一个有序发布器。Bukkit 示例统一使用主线程：读取当前玩家集合后在同一任务内立即 sink.submit，再按序发送增量。权威节点必须提供快照；非权威节点不应发布玩家会话事件。Core 中的 session_authority、login_gate 与宿主职责对应配置。
+
+同步占位符只读取有期限缓存，例如 ExpiringValue，由独立异步流程更新；不在占位符回调中等待网络。停用插件调用 close，不在游戏线程等待 whenClosed。重连会要求新鲜快照，不自动重放旧聊天或结果未知的动作。
+
+## 验证范围
+
+本次仅做源码静态 review、文档 / XML 检查与 patch 重放。未编译、运行测试、启动服务或联调。真实平台线程、WebSocket、Token 轮换、断线快照、Shade 后类加载与停止清理仍需维护者验证。

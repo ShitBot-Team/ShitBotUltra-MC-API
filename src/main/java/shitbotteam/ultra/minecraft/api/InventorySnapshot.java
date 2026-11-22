@@ -7,6 +7,9 @@ public final class InventorySnapshot {
     private final Player player;
     private final Instant capturedAt;
     private final JsonData data;
+    public static InventorySnapshot capture(Player player, JsonData data) {
+        return new InventorySnapshot(player, Instant.now(), data);
+    }
     public InventorySnapshot(Player player, Instant capturedAt, JsonData data) {
         java.util.Objects.requireNonNull(capturedAt, "capturedAt");
         this.player = java.util.Objects.requireNonNull(player, "player");

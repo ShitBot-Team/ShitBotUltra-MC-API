@@ -13,6 +13,27 @@ public final class ServerPerformance {
     private final int maxPlayers;
     private final long usedMemoryBytes;
     private final long maxMemoryBytes;
+    public static Builder builder() { return new Builder(); }
+    public static final class Builder {
+        private Instant measuredAt;
+        private Double tps, tps5Minutes, tps15Minutes, mspt;
+        private int onlinePlayers, maxPlayers;
+        private long usedMemoryBytes, maxMemoryBytes;
+        private Builder() { }
+        public Builder measuredAt(Instant value) { measuredAt = java.util.Objects.requireNonNull(value); return this; }
+        public Builder tps(Double value) { tps = value; return this; }
+        public Builder tps5Minutes(Double value) { tps5Minutes = value; return this; }
+        public Builder tps15Minutes(Double value) { tps15Minutes = value; return this; }
+        public Builder mspt(Double value) { mspt = value; return this; }
+        public Builder onlinePlayers(int value) { onlinePlayers = value; return this; }
+        public Builder maxPlayers(int value) { maxPlayers = value; return this; }
+        public Builder usedMemoryBytes(long value) { usedMemoryBytes = value; return this; }
+        public Builder maxMemoryBytes(long value) { maxMemoryBytes = value; return this; }
+        public ServerPerformance build() {
+            return new ServerPerformance(measuredAt == null ? Instant.now() : measuredAt, tps,
+                    tps5Minutes, tps15Minutes, mspt, onlinePlayers, maxPlayers, usedMemoryBytes, maxMemoryBytes);
+        }
+    }
     public ServerPerformance(Instant measuredAt, Double tps, Double tps5Minutes, Double tps15Minutes, Double mspt, int onlinePlayers, int maxPlayers, long usedMemoryBytes, long maxMemoryBytes) {
         java.util.Objects.requireNonNull(measuredAt, "measuredAt");
         for (Double v : new Double[]{tps, tps5Minutes, tps15Minutes, mspt}) if (v != null && (!Double.isFinite(v) || v < 0)) throw new IllegalArgumentException("Invalid game metric");

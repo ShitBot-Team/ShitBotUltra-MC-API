@@ -6,8 +6,38 @@
 
 源码在 `src/main/java`，公共接口和模型在 `shitbotteam.ultra.minecraft.api`，通信实现在 `shitbotteam.ultra.minecraft.bridge`，都属于同一个 JAR。原 `api/`、`client/` 双模块已合并；没有插件入口、平台依赖或独立启动程序。
 
-当前支持登录授权、绑定查询、聊天和玩家 / 背包 / 就绪上报，以及平台明确注册的游戏动作。调用异步返回，不能在游戏线程等待 future。见 [接入示例](examples/PlatformBridge.java)及[客户端语义](docs/client-semantics.md)。
+一次配置并异步连接：
 
-协议唯一来源是 Core；已删除 Java 不使用的 Go / JSON 副本，固定提交和摘要见 [Core 来源](docs/core-compatibility.md)。社交消息发送、图片渲染、绑定写入需先由 Core 开放 Bridge 接口。
+```java
+BridgeClient bridge = BridgeClient.builder()
+    .endpoint("ws://127.0.0.1:17880/bridge/v1")
+    .node("survival")
+    .network("main")
+    .server("survival")
+    .identityMode(IdentityMode.OFFLINE)
+    .token(nodeToken)
+    .snapshots(platformSnapshotProvider)
+    .connect();
+```
+
+`nodeToken` 来自宿主配置；`platformSnapshotProvider` 在平台串行调度器上读取玩家列表并提交快照。节点、网络、服务器和身份模式必须与 Core 配置一致。`connect()` 启动后台连接；`bridge.start()` 返回第一次就绪的 future。就绪前调用返回离线错误，插件停用时调用 `bridge.close()`。
+
+配置只做一次，业务调用直接使用：
+
+```java
+bridge.player("Steve").login();         // 异步登录授权
+bridge.player("Steve").binding();       // 异步绑定 / 白名单查询
+bridge.player("Steve").chat("你好");    // 上报原生游戏聊天
+bridge.player("Steve").joined();        // 上报加入
+bridge.player("Steve").left();          // 上报离开
+```
+
+以上名字示例适用于离线网络。正版或转发身份使用 `bridge.player(name, uuid)`，UUID 为 `java.util.UUID`，身份模式从配置取得。可保存 `BridgePlayer` 重复调用，它不会建立新连接或缓存游戏平台对象。默认请求超时 3 秒，通过 `.requestTimeout(Duration)` 配置一次；原显式超时接口保留。
+
+游戏动作通过 `.onChat(...)`、`.onKick(...)`、`.onCommand(...)`、`.onInventory(...)`、`.onPerformance(...)` 注册，直接接收 / 返回 Java 模型，库负责 JSON 转换。只注册宿主实际支持的动作。回调收到取消令牌，游戏线程调度仍由宿主负责。
+
+完整 Bukkit 内嵌示例见 [examples/BukkitHost.java](examples/BukkitHost.java)；打包与线程要求见 [接入说明](docs/integration.md)，协议行为见[客户端语义](docs/client-semantics.md)。
+
+协议唯一来源是 Core；已删除 Java 不使用的 Go / JSON 副本，固定提交和摘要见 [Core 来源](docs/core-compatibility.md)。当前支持登录授权、绑定查询、聊天和玩家 / 背包 / 就绪上报及游戏动作。社交消息直接发送、图片渲染、绑定写入需先由 Core 开放 Bridge 接口。
 
 **当前交付经过源码静态 review，未编译、运行测试或联调。** 许可证为 [AGPL-3.0-only](LICENSE)，依赖声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
