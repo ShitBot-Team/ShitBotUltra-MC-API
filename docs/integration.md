@@ -1,6 +1,6 @@
-# 平台接入与服务所有权
+# 平台接入与内嵌依赖
 
-使用顺序为：配置节点 → 注册真实能力与快照提供器 → 建立一个 ManagedBridgeClient → 将 BridgeClient 发布为平台服务 → 监听平台事件 → 停服时 close。第三方插件只依赖 api 并取得已有服务，不独立连接 Core。
+使用顺序为：配置节点 → 注册能力和快照提供器 → 建立客户端 → 监听平台事件 → 停服时 close。你的插件是宿主，本库被打包进宿主 JAR。
 
 ## 配置与依赖
 
@@ -8,7 +8,7 @@ Core 节点配置的 id、network_id、server_id、identity_mode 与客户端选
 
 API 可运行目标为 Java 8；现代平台可以使用自己的较新 JRE。旧版本游戏平台是否真的支持目标 Java / TLS / 依赖，需维护者自行验证，不能从 source release=8 推断所有平台兼容。
 
-平台主插件引入 client（它依赖 api），提供唯一的公共 API 类与实例。其他插件将 api 标记为 provided / compileOnly，并在平台描述中声明对主插件的依赖。不要将公共 api 包重定位为每个插件自己的副本。若主插件需要避免与服务器预装库冲突，打包时可重定位客户端使用的 Gson / OkHttp / Okio / Kotlin 等依赖，保留单份公共 API；不能只重定位其中一个库而遗忘传递依赖。
+宿主使用普通编译依赖 `shitbotteam.ultra:ultra-minecraft-api:0.2.0-SNAPSHOT`，通过 Shade / Shadow 将本库和 Gson、OkHttp、Okio、Kotlin 等传递依赖一并打入插件，按宿主私有包名重定位。本库不放进服务器 plugins 目录，也不用写入 plugin.yml 的 depend。一个 Core 节点由一个宿主客户端持有，同一宿主的监听器复用该实例。若其他插件需要复用连接，由宿主另行定义公共服务，不暴露私有重定位的类型。
 
 没有远程仓库地址或已发布 release 的承诺；先在维护者自己的发布流程中生成、核对并发布固定版本，再让平台模块锁定该版本。
 

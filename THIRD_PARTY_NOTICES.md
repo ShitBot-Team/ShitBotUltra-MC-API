@@ -1,8 +1,8 @@
 # Third-party dependencies
 
 No third-party implementation sources or JARs are vendored in this repository.
-The parent and module POMs pin direct dependencies; platform packagers must retain
-the license and notice files of all dependencies they redistribute or shade.
+The root POM pins direct dependencies. Host plugins shading this library must
+retain applicable licenses and notices for all redistributed dependencies.
 
 | Dependency | Version | Source / license |
 | --- | --- | --- |
@@ -11,9 +11,9 @@ the license and notice files of all dependencies they redistribute or shade.
 | Okio | Transitive from pinned OkHttp | https://github.com/square/okio — Apache-2.0 |
 | Kotlin standard library | Transitive from pinned OkHttp | https://github.com/JetBrains/kotlin — Apache-2.0 |
 
-The public API module has no external dependencies. Source contracts copied from
-ShitBotUltra Core retain the project's AGPL-3.0-only license. Their repository,
-reviewed tree and SHA-256 digests are recorded in `protocol/bridge-v1/SOURCE.json`.
+The single artifact contains public API and transport implementation.
+Core contract provenance is recorded in `docs/core-compatibility.md`.
+EasyBot Bridge was reviewed for convenient embedding and method design;
+no EasyBot source code or wire format is incorporated.
 
-This file does not claim that dependency resolution, builds, vulnerability scans
-or runtime compatibility checks have been executed for this delivery.
+Dependency resolution, builds and runtime compatibility checks were not run.
