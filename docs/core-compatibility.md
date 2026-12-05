@@ -15,6 +15,6 @@ Bridge major 为 1，唯一来源是 Core 的 [api/bridge/v1](https://github.com
 
 原 `protocol/` 只用于人工核对，不参与 Java 编译和运行，现已删除。删除副本不代表删除网络编解码、确认、身份校验、重连或超时。
 
-制品版本改为 `0.2.0-SNAPSHOT`。宿主使用单个 `ultra-minecraft-api` 依赖，不再使用 `ultra-minecraft-client` 或父 POM。公开 Java 包名保留；未进行运行、平台或二进制兼容验证。
+制品版本改为 `0.2.0-SNAPSHOT`。宿主使用单个 `ultra-minecraft-api` 依赖，不再使用 `ultra-minecraft-client` 或父 POM。公开 Java 包名保留；已通过本地 `--release 8` 编译、打包与回环协议集成测试，宿主插件平台兼容性由实际插件环境验证。
 
 `BridgeClient` 新增 `identityMode()`、`requestTimeout()` 供玩家快捷调用复用配置。使用本库的 ManagedBridgeClient 无需额外处理；如果宿主自行实现过 BridgeClient，升级时补上这两个方法。原有显式参数调用及 ClientOptions 的旧 builder 入口继续保留。

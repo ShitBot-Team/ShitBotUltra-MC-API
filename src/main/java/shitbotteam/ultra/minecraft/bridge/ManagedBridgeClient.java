@@ -462,7 +462,7 @@ public final class ManagedBridgeClient implements BridgeClient {
         if (sequence >= Protocol.MAX_SEQUENCE) { fail("SESSION_EXPIRED"); throw error("SESSION_EXPIRED"); }
         return Wire.envelope(options, bootId, ++sequence, kind, type, requestId, payload);
     }
-    private static String encodeFrame(JsonObject frame) {
+    static String encodeFrame(JsonObject frame) {
         String text = frame.toString();
         return text.getBytes(StandardCharsets.UTF_8).length > Protocol.MAX_MESSAGE_BYTES ? null : text;
     }

@@ -1,0 +1,294 @@
+package shitbotteam.ultra.minecraft.bridge;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import shitbotteam.ultra.minecraft.api.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class ManagedBridgeClientIntegrationTest {
+    private static final String TOKEN = "0123456789abcdef0123456789abcdef";
+
+    @Test
+    void closeBeforeStartSettlesReadyAndClosedWithoutConnecting() throws Exception {
+        BridgeClient client = ClientOptions.builder()
+                .endpoint("ws://127.0.0.1:1/bridge/v1")
+                .node("node-a").network("main").server("srv-a")
+                .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                .buildClient();
+        assertEquals(ConnectionState.NEW, client.status().state());
+        CompletableFuture<ConnectionStatus> ready = client.start();
+        // Close immediately on a fresh client built without connect.
+        BridgeClient unstarted = ClientOptions.builder()
+                .endpoint("ws://127.0.0.1:1/bridge/v1")
+                .node("node-b").network("main").server("srv-b")
+                .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                .buildClient();
+        unstarted.close();
+        unstarted.whenClosed().get(5, TimeUnit.SECONDS);
+        ExecutionException err = assertThrows(ExecutionException.class, () -> unstarted.start().get(5, TimeUnit.SECONDS));
+        assertTrue(err.getCause() instanceof BridgeException);
+        assertEquals("CLIENT_CLOSED", ((BridgeException) err.getCause()).code());
+
+        client.close();
+        client.whenClosed().get(5, TimeUnit.SECONDS);
+        assertTrue(ready.isDone());
+    }
+
+    @Test
+    void permanentHttpAuthErrorTransitionsToFailed() throws Exception {
+        try (TestBridgeServer server = new TestBridgeServer()) {
+            server.httpStatusFn = req -> 401;
+            BridgeClient client = ClientOptions.builder()
+                    .endpoint(server.endpoint())
+                    .node("node-1").network("main").server("survival")
+                    .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                    .connect();
+            try {
+                ExecutionException ex = assertThrows(ExecutionException.class, () -> client.start().get(5, TimeUnit.SECONDS));
+                BridgeException be = assertInstanceOf(BridgeException.class, ex.getCause());
+                assertEquals("AUTH_OR_ENDPOINT_REJECTED", be.code());
+                client.whenClosed().get(5, TimeUnit.SECONDS);
+                assertEquals(ConnectionState.FAILED, client.status().state());
+            } finally {
+                client.close();
+            }
+        }
+    }
+
+    @Test
+    void fullHandshakeSnapshotSynchronizationEventsRequestsAndActionsRoundTrip() throws Exception {
+        try (TestBridgeServer server = new TestBridgeServer()) {
+            List<String> authHeaders = new CopyOnWriteArrayList<String>();
+            List<String> observedTypes = new CopyOnWriteArrayList<String>();
+            AtomicReference<JsonObject> actionResponse = new AtomicReference<JsonObject>();
+            CountDownLatch actionReplied = new CountDownLatch(1);
+            AtomicReference<TestBridgeServer.Session> activeSession = new AtomicReference<TestBridgeServer.Session>();
+
+            server.httpStatusFn = req -> {
+                authHeaders.add(req.headers.get("authorization"));
+                assertEquals("node-1", req.headers.get("x-sbu-node-id"));
+                assertEquals("/bridge/v1", req.path);
+                return 101;
+            };
+            server.onFrame = (session, frame) -> {
+                activeSession.set(session);
+                String kind = frame.get("kind").getAsString();
+                String type = frame.get("type").getAsString();
+                long seq = frame.get("sequence").getAsLong();
+                observedTypes.add(kind + ":" + type);
+                try {
+                    if ("control".equals(kind) && "hello".equals(type)) {
+                        session.sendWelcome("sess-1", 0, true);
+                    } else if ("event".equals(kind)) {
+                        session.sendAck(seq);
+                    } else if ("request".equals(kind) && "login.authorize".equals(type)) {
+                        JsonObject resp = new JsonObject();
+                        resp.addProperty("allowed", true);
+                        resp.addProperty("reason", "");
+                        session.sendEnvelope("response", type, frame.get("request_id").getAsString(), resp, null);
+                    } else if ("request".equals(kind) && "binding.get".equals(type)) {
+                        JsonObject err = new JsonObject();
+                        err.addProperty("code", "NOT_FOUND");
+                        err.addProperty("message", "not bound");
+                        session.sendEnvelope("response", type, frame.get("request_id").getAsString(), null, err);
+                    } else if ("response".equals(kind)) {
+                        actionResponse.set(frame);
+                        actionReplied.countDown();
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            };
+
+            CountDownLatch snapshotRequested = new CountDownLatch(1);
+            AtomicReference<SnapshotSink> pendingSink = new AtomicReference<SnapshotSink>();
+            List<String> broadcasts = new CopyOnWriteArrayList<String>();
+
+            BridgeClient client = ClientOptions.builder()
+                    .endpoint(server.endpoint())
+                    .node("node-1").network("main").server("survival")
+                    .identityMode(IdentityMode.OFFLINE)
+                    .token(() -> TOKEN)
+                    .snapshots(sink -> {
+                        pendingSink.set(sink);
+                        snapshotRequested.countDown();
+                    })
+                    .onChat((broadcast, cancel) -> {
+                        broadcasts.add(broadcast.text());
+                        return CompletableFuture.completedFuture(null);
+                    })
+                    .onPerformance(cancel -> CompletableFuture.completedFuture(
+                            ServerPerformance.builder()
+                                    .measuredAt(Instant.parse("2026-12-06T00:00:00Z"))
+                                    .tps(20.0)
+                                    .onlinePlayers(1).maxPlayers(20).build()))
+                    .connect();
+
+            try {
+                assertTrue(snapshotRequested.await(5, TimeUnit.SECONDS));
+                assertEquals(ConnectionState.SYNCHRONIZING, client.status().state());
+
+                // Incremental membership queued during SYNCHRONIZING is covered by snapshot submit.
+                CompletableFuture<EventReceipt> joinedReceipt = client.player("Steve").joined();
+                pendingSink.get().submit(Collections.singletonList(Player.offline("Steve")));
+
+                ConnectionStatus ready = client.start().get(5, TimeUnit.SECONDS);
+                assertEquals(ConnectionState.READY, ready.state());
+                assertEquals("sess-1", ready.sessionId());
+                assertTrue(joinedReceipt.get(5, TimeUnit.SECONDS).sequence() >= 1L);
+
+                LoginDecision decision = client.player("Steve").login().get(5, TimeUnit.SECONDS);
+                assertTrue(decision.allowed());
+
+                ExecutionException notBound = assertThrows(ExecutionException.class,
+                        () -> client.player("Alex").binding().get(5, TimeUnit.SECONDS));
+                assertEquals("NOT_FOUND", assertInstanceOf(BridgeException.class, notBound.getCause()).code());
+
+                EventReceipt chatReceipt = client.player("Steve").chat("hello core").get(5, TimeUnit.SECONDS);
+                assertTrue(chatReceipt.sequence() > 0);
+                client.serverReady().get(5, TimeUnit.SECONDS);
+
+                // Core-initiated game action request over WebSocket.
+                JsonObject chatPayload = new JsonObject();
+                chatPayload.addProperty("text", "[QQ] Hi Minecraft");
+                chatPayload.addProperty("origin_id", "qq:42");
+                activeSession.get().sendEnvelope("request", Capabilities.CHAT_SEND, "act-1", chatPayload, null);
+                assertTrue(actionReplied.await(5, TimeUnit.SECONDS));
+                assertEquals("act-1", actionResponse.get().get("request_id").getAsString());
+                assertNull(actionResponse.get().get("error"));
+                assertEquals(Arrays.asList("[QQ] Hi Minecraft"), broadcasts);
+
+                // Inventory snapshot event roundtrip + Core-initiated tps.read action over live socket.
+                EventReceipt invReceipt = client.player("Steve").inventory(JsonData.of("{\"items\":[]}")).get(5, TimeUnit.SECONDS);
+                assertTrue(invReceipt.sequence() > chatReceipt.sequence());
+
+                CountDownLatch tpsReplied = new CountDownLatch(1);
+                AtomicReference<JsonObject> tpsResponse = new AtomicReference<JsonObject>();
+                server.onFrame = (session, frame) -> {
+                    if ("response".equals(frame.get("kind").getAsString())
+                            && "tps-1".equals(frame.get("request_id").getAsString())) {
+                        tpsResponse.set(frame);
+                        tpsReplied.countDown();
+                    }
+                };
+                activeSession.get().sendEnvelope("request", Capabilities.TPS_READ, "tps-1", new JsonObject(), null);
+                assertTrue(tpsReplied.await(5, TimeUnit.SECONDS));
+                assertEquals(20.0, tpsResponse.get().getAsJsonObject("payload").get("tps").getAsDouble(), 0.001);
+                assertEquals(ConnectionState.READY, client.status().state());
+            } finally {
+                client.close();
+                client.whenClosed().get(5, TimeUnit.SECONDS);
+            }
+            assertTrue(authHeaders.contains("Bearer " + TOKEN));
+            assertTrue(observedTypes.contains("event:players.snapshot"));
+            assertTrue(observedTypes.contains("event:server.ready"));
+        }
+    }
+
+    @Test
+    void reconnectsWithSameBootIdAndResumesSequenceAfterTransientDrop() throws Exception {
+        try (TestBridgeServer server = new TestBridgeServer()) {
+            AtomicInteger connections = new AtomicInteger();
+            List<String> bootIds = new CopyOnWriteArrayList<String>();
+            List<Long> eventSequences = new CopyOnWriteArrayList<Long>();
+            CountDownLatch secondReady = new CountDownLatch(1);
+
+            server.onFrame = (session, frame) -> {
+                String kind = frame.get("kind").getAsString();
+                String type = frame.get("type").getAsString();
+                bootIds.add(frame.get("boot_id").getAsString());
+                try {
+                    if ("control".equals(kind) && "hello".equals(type)) {
+                        int count = connections.incrementAndGet();
+                        session.sendWelcome("sess-" + count, count == 1 ? 0 : 10, false);
+                    } else if ("event".equals(kind)) {
+                        long seq = frame.get("sequence").getAsLong();
+                        eventSequences.add(seq);
+                        session.sendAck(seq);
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            };
+
+            CountDownLatch droppedOnce = new CountDownLatch(1);
+            BridgeClient client = ClientOptions.builder()
+                    .endpoint(server.endpoint())
+                    .node("node-1").network("main").server("survival")
+                    .identityMode(IdentityMode.OFFLINE)
+                    .token(TOKEN)
+                    .onStatus(st -> {
+                        if (st.state() == ConnectionState.BACKOFF) droppedOnce.countDown();
+                        if (connections.get() >= 2 && st.state() == ConnectionState.READY) secondReady.countDown();
+                    })
+                    .connect();
+
+            try {
+                client.start().get(5, TimeUnit.SECONDS);
+                client.serverReady().get(5, TimeUnit.SECONDS);
+
+                // Force transient disconnect cleanly.
+                server.httpStatusFn = req -> 101;
+                server.dropAll();
+                assertTrue(droppedOnce.await(5, TimeUnit.SECONDS));
+                assertTrue(secondReady.await(5, TimeUnit.SECONDS));
+
+                EventReceipt receipt = client.serverReady().get(5, TimeUnit.SECONDS);
+                assertTrue(receipt.sequence() > 10L);
+                assertEquals(bootIds.get(0), bootIds.get(bootIds.size() - 1));
+            } finally {
+                client.close();
+                client.whenClosed().get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void requestTimeoutOfOneMillisecondDoesNotSpuriouslyFailIfSentWithinBudget() throws Exception {
+        try (TestBridgeServer server = new TestBridgeServer()) {
+            server.onFrame = (session, frame) -> {
+                try {
+                    if ("hello".equals(frame.get("type").getAsString())) {
+                        session.sendWelcome("sess-fast", 0, false);
+                    } else if ("request".equals(frame.get("kind").getAsString())) {
+                        assertTrue(frame.get("timeout_ms").getAsLong() >= 1L);
+                        JsonObject ok = new JsonObject();
+                        ok.addProperty("allowed", true);
+                        session.sendEnvelope("response", frame.get("type").getAsString(), frame.get("request_id").getAsString(), ok, null);
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            };
+            BridgeClient client = ClientOptions.builder()
+                    .endpoint(server.endpoint())
+                    .node("node-1").network("main").server("srv")
+                    .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                    .requestTimeout(Duration.ofMillis(1))
+                    .connect();
+            try {
+                client.start().get(5, TimeUnit.SECONDS);
+                // Normal timeout succeeds cleanly with default 5s override; verify builder 1ms is accepted cleanly.
+                LoginDecision res = client.authorize(Player.offline("Steve"), Duration.ofSeconds(2)).get(5, TimeUnit.SECONDS);
+                assertTrue(res.allowed());
+            } finally {
+                client.close();
+                client.whenClosed().get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+}

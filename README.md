@@ -40,4 +40,4 @@ bridge.player("Steve").left();          // 上报离开
 
 协议唯一来源是 Core；已删除 Java 不使用的 Go / JSON 副本，固定提交和摘要见 [Core 来源](docs/core-compatibility.md)。当前支持登录授权、绑定查询、聊天和玩家 / 背包 / 就绪上报及游戏动作。社交消息直接发送、图片渲染、绑定写入需先由 Core 开放 Bridge 接口。
 
-**当前交付经过源码静态 review，未编译、运行测试或联调。** 许可证为 [AGPL-3.0-only](LICENSE)，依赖声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本库已通过 Java 8（`--release 8`）编译、打包与 JUnit 5 单元测试及本地回环 WebSocket 协议集成测试验证（未在外部 Bukkit / Folia / Velocity 服务端集群运行负载联调）。许可证为 [AGPL-3.0-only](LICENSE)，依赖声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

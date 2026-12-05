@@ -16,4 +16,4 @@ Core contract provenance is recorded in `docs/core-compatibility.md`.
 EasyBot Bridge was reviewed for convenient embedding and method design;
 no EasyBot source code or wire format is incorporated.
 
-Dependency resolution, builds and runtime compatibility checks were not run.
+Local builds and JUnit 5 unit and loopback WebSocket tests run via `mvn verify` (test scope uses `org.junit.jupiter:junit-jupiter` 5.12.2 under EPL-2.0, which is not packaged or redistributed in the artifact). External Minecraft server runtime validation remains the host plugin's responsibility.
