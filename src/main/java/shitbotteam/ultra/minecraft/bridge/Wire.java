@@ -67,7 +67,9 @@ final class Wire {
         if (v == null || !v.isJsonPrimitive() || !v.getAsJsonPrimitive().isString()) throw invalid();
         return v.getAsString();
     }
-    static String optionalString(JsonObject o, String key) { return o.has(key) ? string(o, key) : ""; }
+    static String optionalString(JsonObject o, String key) {
+        return o.has(key) && !o.get(key).isJsonNull() ? string(o, key) : "";
+    }
     static long integer(JsonObject o, String key, long min, long max) {
         JsonElement v = o.get(key);
         if (v == null || !v.isJsonPrimitive() || !v.getAsJsonPrimitive().isNumber()) throw invalid();

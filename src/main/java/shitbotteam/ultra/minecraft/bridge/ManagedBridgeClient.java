@@ -211,7 +211,7 @@ public final class ManagedBridgeClient implements BridgeClient {
                 }
                 @Override public void text(String message) {
                     int size = message.getBytes(StandardCharsets.UTF_8).length;
-                    if (receivedBytes.addAndGet(size) > MAX_BUFFER_BYTES) { receivedBytes.addAndGet(-size); lost(a, "BUSY", false); return; }
+                    if (receivedBytes.addAndGet(size) > MAX_BUFFER_BYTES) { receivedBytes.addAndGet(-size); ManagedBridgeClient.this.lost(a, "BUSY", false); return; }
                     if (!post(() -> {
                         try { if (!stopping.get() && a == current) receive(a, message); }
                         finally { receivedBytes.addAndGet(-size); }
@@ -348,17 +348,20 @@ public final class ManagedBridgeClient implements BridgeClient {
         if (!post(() -> {
             queuedBytes.addAndGet(-bytes);
             if (stopping.get() || submittedOn == null || submittedOn != current || status.state() != ConnectionState.READY) { settle(future, null, error("NODE_OFFLINE")); return; }
-            long remaining = TimeUnit.NANOSECONDS.toMillis(expires - System.nanoTime());
-            if (remaining < 1 || future.isCancelled()) { settle(future, null, error("DEADLINE_EXCEEDED")); return; }
+            long remainingNanos = expires - System.nanoTime();
+            if (remainingNanos <= 0 || future.isCancelled()) { settle(future, null, error("DEADLINE_EXCEEDED")); return; }
+            long remaining = Math.min(30_000L, Math.max(1L, (remainingNanos + 999_999L) / 1_000_000L));
             if (calls.size() >= MAX_PENDING || callBytes + bytes > MAX_BUFFER_BYTES) { settle(future, null, error("BUSY")); return; }
             Attempt a = current;
             String id = UUID.randomUUID().toString();
-            Call call = new Call(future, id, type, bytes, expires);
-            calls.put(id, call); callBytes += bytes;
             JsonObject frame = nextFrame("request", type, id, body);
             frame.addProperty("timeout_ms", remaining); frame.addProperty("deadline", Instant.now().plusMillis(remaining).toString());
+            String encoded = encodeFrame(frame);
+            if (encoded == null) { settle(future, null, error("INVALID_INPUT")); return; }
+            Call call = new Call(future, id, type, bytes, expires);
+            calls.put(id, call); callBytes += bytes;
             call.timer = timers.schedule(() -> post(() -> finishCall(id, null, error("RESULT_UNKNOWN"))), remaining, TimeUnit.MILLISECONDS);
-            if (!send(a, frame)) finishCall(id, null, error("RESULT_UNKNOWN"));
+            if (!sendEncoded(a, encoded)) finishCall(id, null, error("RESULT_UNKNOWN"));
         })) { queuedBytes.addAndGet(-bytes); rejectSubmission(future, stopping.get() ? "CLIENT_CLOSED" : "BUSY"); }
         return future;
     }
@@ -412,8 +415,13 @@ public final class ManagedBridgeClient implements BridgeClient {
         }
         if (sequence >= Protocol.MAX_SEQUENCE) { finishEvent(e, 0, error("SESSION_EXPIRED")); fail("SESSION_EXPIRED"); return; }
         JsonObject frame = nextFrame("event", e.type, "", e.payload);
+        String encoded = encodeFrame(frame);
+        if (encoded == null) {
+            finishEvent(e, 0, error("INVALID_INPUT"));
+            return;
+        }
         e.sequence = sequence; highestEventSequence = sequence; sent.put(e.sequence, e);
-        if (!send(a, frame)) disconnect(a, "NODE_OFFLINE", false);
+        if (!sendEncoded(a, encoded)) disconnect(a, "NODE_OFFLINE", false);
     }
     private void expireEvent(Event e) {
         if (e.finished) return;
@@ -454,11 +462,18 @@ public final class ManagedBridgeClient implements BridgeClient {
         if (sequence >= Protocol.MAX_SEQUENCE) { fail("SESSION_EXPIRED"); throw error("SESSION_EXPIRED"); }
         return Wire.envelope(options, bootId, ++sequence, kind, type, requestId, payload);
     }
-    private boolean send(Attempt a, JsonObject frame) {
-        if (stopping.get() || a == null || a != current || a.socket == null) return false;
+    private static String encodeFrame(JsonObject frame) {
         String text = frame.toString();
+        return text.getBytes(StandardCharsets.UTF_8).length > Protocol.MAX_MESSAGE_BYTES ? null : text;
+    }
+    private boolean send(Attempt a, JsonObject frame) {
+        String encoded = encodeFrame(frame);
+        if (encoded == null) { lost(a, "INVALID_INPUT", true); return false; }
+        return sendEncoded(a, encoded);
+    }
+    private boolean sendEncoded(Attempt a, String text) {
+        if (stopping.get() || a == null || a != current || a.socket == null) return false;
         int bytes = text.getBytes(StandardCharsets.UTF_8).length;
-        if (bytes > Protocol.MAX_MESSAGE_BYTES) throw error("INVALID_INPUT");
         if (a.socket.queueSize() + bytes > MAX_TRANSPORT_BYTES || !a.socket.send(text)) { lost(a, "BUSY", false); return false; }
         return true;
     }
@@ -470,7 +485,15 @@ public final class ManagedBridgeClient implements BridgeClient {
         if (code != null) {
             JsonObject err = new JsonObject(); err.addProperty("code", code); err.addProperty("message", "Game action was not confirmed: " + code); frame.add("error", err);
         }
-        if (!send(a, frame)) disconnect(a, "NODE_OFFLINE", false);
+        String encoded = encodeFrame(frame);
+        if (encoded == null) {
+            if (sequence >= Protocol.MAX_SEQUENCE) { fail("SESSION_EXPIRED"); return; }
+            JsonObject errFrame = nextFrame("response", type, id, null);
+            JsonObject err = new JsonObject(); err.addProperty("code", "INVALID_INPUT"); err.addProperty("message", "Game action response exceeds message size limit"); errFrame.add("error", err);
+            encoded = encodeFrame(errFrame);
+            if (encoded == null) return;
+        }
+        if (!sendEncoded(a, encoded)) disconnect(a, "NODE_OFFLINE", false);
     }
     private void disconnect(Attempt a, String code, boolean permanent) {
         if (a == null || a != current) return;
@@ -525,7 +548,10 @@ public final class ManagedBridgeClient implements BridgeClient {
     private <T> void rejectSubmission(CompletableFuture<T> future, String code) {
         future.completeExceptionally(error(code)); operations.release();
     }
-    private void notifyTask(Runnable task) { completions.execute(task); }
+    private void notifyTask(Runnable task) {
+        try { completions.execute(task); }
+        catch (RejectedExecutionException full) { task.run(); }
+    }
     private static BridgeException error(String code) { return new BridgeException(code, "Bridge operation did not complete: " + code); }
     private static long timeoutMillis(Duration timeout) {
         Objects.requireNonNull(timeout, "timeout");

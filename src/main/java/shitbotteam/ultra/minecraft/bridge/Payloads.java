@@ -85,7 +85,7 @@ public final class Payloads {
         boolean allowed = Wire.bool(o, "allowed");
         String code = Wire.optionalString(o, "code");
         if (!code.isEmpty() && !code.matches("[0-9]{8}")) throw Wire.invalid();
-        Instant expires = o.has("expires_at") ? Wire.instant(o, "expires_at") : null;
+        Instant expires = o.has("expires_at") && !o.get("expires_at").isJsonNull() ? Wire.instant(o, "expires_at") : null;
         if (!code.isEmpty() && (allowed || expires == null)) throw Wire.invalid();
         return new LoginDecision(allowed, Wire.optionalString(o, "reason"), code, expires);
     }
