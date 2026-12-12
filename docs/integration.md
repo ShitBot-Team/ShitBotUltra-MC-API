@@ -81,6 +81,7 @@ Java 源码仍正常 import 原包名，重定位由打包过程改写引用。�
 | `bridge.player(name, uuid).joined()` / `.left()` | 上报玩家进退 |
 | `bridge.player(name, uuid).inventory(data)` | 上报刚采集的 JSON 背包数据，自动附加采集时间和玩家 |
 | `bridge.players(players)` | 提交完整在线快照 |
+| `bridge.telemetry(performance)` | 主动上报当前服务器 TPS / 内存 / CPU 遥测（`server.telemetry` 事件） |
 | `bridge.serverReady()` | 平台实际就绪后上报 |
 
 这些返回 CompletableFuture，不会同步等待网络。名字单参数仅限 OFFLINE；ONLINE / FORWARDED 缺少 UUID 会立即拒绝。不会自动把名字推导成正版 UUID。快照可用 `bridge.player(name, uuid).identity()` 取得平台中立 Player。
@@ -98,7 +99,7 @@ Java 源码仍正常 import 原包名，重定位由打包过程改写引用。�
 | `onPerformance` | CancellationToken → CompletionStage<ServerPerformance> |
 | `action` | 高级 ActionRequest → CompletionStage<JsonData> |
 
-库负责标准 JSON 编解码，Void 成功结果自动写为协议 null。背包必须属于请求的同一 Player；TPS 来自游戏平台，无法测量时保持 null。`ServerPerformance.builder().tps(...).onlinePlayers(...).maxPlayers(...).build()` 不用再写九个位置参数。
+库负责标准 JSON 编解码，Void 成功结果自动写为协议 null。背包必须属于请求的同一 Player；TPS 来自游戏平台，无法测量时保持 null。`ServerPerformance.builder().tps(...).cpuPercent(...).onlinePlayers(...).maxPlayers(...).usedMemoryBytes(...).maxMemoryBytes(...).systemUsedMemoryBytes(...).systemTotalMemoryBytes(...).build()` 可按需只填能采集的指标。
 
 permission.check / placeholder.resolve 的 JSON 形状由平台约定，可使用高级 action；Core 只透传授权请求。不要用成功空值冒充实际不支持的能力。不注册的能力不会对 Core 宣称支持。
 
@@ -116,4 +117,4 @@ SnapshotProvider、快照提交与 joined / left 必须使用同一个有序发�
 
 ## 验证范围
 
-本次仅做源码静态 review、文档 / XML 检查与 patch 重放。未编译、运行测试、启动服务或联调。真实平台线程、WebSocket、Token 轮换、断线快照、Shade 后类加载与停止清理仍需维护者验证。
+已通过 Java 8（`--release 8`）编译、JUnit 5 单元测试与纯 Java 回环 WebSocket 集成测试（`ApiModelsTest`、`ActionDispatcherTest`、`ClientOptionsAndWireTest`、`ManagedBridgeClientIntegrationTest`，覆盖 `server.telemetry` 与扩展 `ServerPerformance` 往返及异常处理）。真实 Bukkit / Paper / Folia / Velocity 平台线程、远程 WSS、Token 轮换、Shade 重定位与线上关服清理仍需宿主插件在真实游戏服务端实测。

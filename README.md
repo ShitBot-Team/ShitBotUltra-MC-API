@@ -34,7 +34,7 @@ bridge.player("Steve").left();          // 上报离开
 
 以上名字示例适用于离线网络。正版或转发身份使用 `bridge.player(name, uuid)`，UUID 为 `java.util.UUID`，身份模式从配置取得。可保存 `BridgePlayer` 重复调用，它不会建立新连接或缓存游戏平台对象。默认请求超时 3 秒，通过 `.requestTimeout(Duration)` 配置一次；原显式超时接口保留。
 
-游戏动作通过 `.onChat(...)`、`.onKick(...)`、`.onCommand(...)`、`.onInventory(...)`、`.onPerformance(...)` 注册，直接接收 / 返回 Java 模型，库负责 JSON 转换。只注册宿主实际支持的动作。回调收到取消令牌，游戏线程调度仍由宿主负责。
+游戏动作通过 `.onChat(...)`、`.onKick(...)`、`.onCommand(...)`、`.onInventory(...)`、`.onPerformance(...)` 注册，直接接收 / 返回 Java 模型，库负责 JSON 转换；亦可通过 `bridge.telemetry(performance)` 主动推送服务器 TPS / 内存 / CPU 遥测。只注册宿主实际支持的动作。回调收到取消令牌，游戏线程调度仍由宿主负责。
 
 完整 Bukkit 内嵌示例见 [examples/BukkitHost.java](examples/BukkitHost.java)；打包与线程要求见 [接入说明](docs/integration.md)，协议行为见[客户端语义](docs/client-semantics.md)。
 
