@@ -39,5 +39,6 @@ jobs:
           mvn -B -ntp verify
           JAR=$(find target -maxdepth 1 -type f -name 'ultra-minecraft-api-*.jar' ! -name 'original-*' | head -n 1)
           test -n "${JAR}"
-          jar tf "${JAR}" | grep -q '^META-INF/shitbotultra/LICENSE$'
-          jar tf "${JAR}" | grep -q '^META-INF/shitbotultra/THIRD_PARTY_NOTICES.md$'
+          ENTRIES=$(jar tf "${JAR}" | tr -d '\r')
+          printf '%s\n' "${ENTRIES}" | grep -Fqx 'META-INF/shitbotultra/LICENSE'
+          printf '%s\n' "${ENTRIES}" | grep -Fqx 'META-INF/shitbotultra/THIRD_PARTY_NOTICES.md'
