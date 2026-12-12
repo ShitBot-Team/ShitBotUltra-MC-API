@@ -175,9 +175,18 @@ public final class ManagedBridgeClient implements BridgeClient {
             }
             failOutstanding("CLIENT_CLOSED");
             change(failed ? ConnectionState.FAILED : ConnectionState.CLOSED, "", null, failed ? failureCode : "");
-            if (readyScheduled.compareAndSet(false, true)) notifyTask(() -> ready.completeExceptionally(error(failed ? failureCode : "CLIENT_CLOSED")));
-            notifyTask(() -> closed.complete(null));
-            listeners.clear(); diagnostics.shutdownNow(); completions.shutdown();
+            final boolean completeReady = readyScheduled.compareAndSet(false, true);
+            final BridgeException terminalError = error(failed ? failureCode : "CLIENT_CLOSED");
+            listeners.clear();
+            diagnostics.shutdownNow();
+            notifyTask(() -> {
+                try {
+                    if (completeReady) ready.completeExceptionally(terminalError);
+                } finally {
+                    closed.complete(null);
+                }
+            });
+            completions.shutdown();
         }
     }
 
