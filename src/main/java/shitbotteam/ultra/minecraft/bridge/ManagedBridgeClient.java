@@ -453,6 +453,10 @@ public final class ManagedBridgeClient implements BridgeClient {
         return event("players.snapshot", Payloads.players(players));
     }
     @Override public CompletableFuture<EventReceipt> inventory(InventorySnapshot snapshot) { checkPlayer(snapshot.player()); return event("inventory.snapshot", Payloads.inventory(snapshot)); }
+    @Override public CompletableFuture<EventReceipt> telemetry(ServerPerformance performance) {
+        Objects.requireNonNull(performance, "performance");
+        return event("server.telemetry", Payloads.performance(performance));
+    }
     @Override public CompletableFuture<EventReceipt> serverReady() { return event("server.ready", JsonData.emptyObject()); }
     private void checkPlayer(Player player) {
         if (player.identityMode() != options.identityMode) throw new IllegalArgumentException("Player mode differs from the configured network");

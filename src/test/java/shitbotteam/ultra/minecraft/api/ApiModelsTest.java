@@ -73,13 +73,30 @@ final class ApiModelsTest {
                 .measuredAt(Instant.EPOCH)
                 .tps(null)
                 .tps5Minutes(19.9)
+                .cpuPercent(32.5)
+                .systemUsedMemoryBytes(4L * 1024 * 1024 * 1024)
+                .systemTotalMemoryBytes(16L * 1024 * 1024 * 1024)
                 .onlinePlayers(3)
                 .maxPlayers(20)
                 .build();
         assertNull(perf.tps());
         assertEquals(19.9, perf.tps5Minutes());
+        assertEquals(32.5, perf.cpuPercent());
+        assertEquals(4L * 1024 * 1024 * 1024, perf.systemUsedMemoryBytes());
+        assertEquals(16L * 1024 * 1024 * 1024, perf.systemTotalMemoryBytes());
+
+        ServerPerformance legacy = new ServerPerformance(
+                Instant.EPOCH, 20.0, null, null, null, 1, 10, 128L, 256L);
+        assertNull(legacy.cpuPercent());
+        assertEquals(0L, legacy.systemUsedMemoryBytes());
+        assertEquals(0L, legacy.systemTotalMemoryBytes());
+
         assertThrows(IllegalArgumentException.class, () -> ServerPerformance.builder().tps(Double.NaN).build());
+        assertThrows(IllegalArgumentException.class, () -> ServerPerformance.builder().cpuPercent(-0.1).build());
+        assertThrows(IllegalArgumentException.class, () -> ServerPerformance.builder().cpuPercent(Double.POSITIVE_INFINITY).build());
         assertThrows(IllegalArgumentException.class, () -> ServerPerformance.builder().onlinePlayers(-1).build());
+        assertThrows(IllegalArgumentException.class, () -> ServerPerformance.builder().systemUsedMemoryBytes(-1).build());
+        assertThrows(IllegalArgumentException.class, () -> ServerPerformance.builder().systemTotalMemoryBytes(-1).build());
 
         ExpiringValue<String> cache = new ExpiringValue<String>();
         assertFalse(cache.get().isPresent());

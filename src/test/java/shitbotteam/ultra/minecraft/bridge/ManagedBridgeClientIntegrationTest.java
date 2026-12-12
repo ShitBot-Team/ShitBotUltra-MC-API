@@ -135,6 +135,9 @@ final class ManagedBridgeClientIntegrationTest {
                             ServerPerformance.builder()
                                     .measuredAt(Instant.parse("2026-12-06T00:00:00Z"))
                                     .tps(20.0)
+                                    .cpuPercent(14.5)
+                                    .systemUsedMemoryBytes(2L * 1024 * 1024 * 1024)
+                                    .systemTotalMemoryBytes(8L * 1024 * 1024 * 1024)
                                     .onlinePlayers(1).maxPlayers(20).build()))
                     .connect();
 
@@ -172,9 +175,38 @@ final class ManagedBridgeClientIntegrationTest {
                 assertNull(actionResponse.get().get("error"));
                 assertEquals(Arrays.asList("[QQ] Hi Minecraft"), broadcasts);
 
-                // Inventory snapshot event roundtrip + Core-initiated tps.read action over live socket.
+                // Inventory snapshot and proactive server.telemetry events + Core-initiated tps.read action.
                 EventReceipt invReceipt = client.player("Steve").inventory(JsonData.of("{\"items\":[]}")).get(5, TimeUnit.SECONDS);
                 assertTrue(invReceipt.sequence() > chatReceipt.sequence());
+
+                AtomicReference<JsonObject> telemetryPayload = new AtomicReference<JsonObject>();
+                server.onFrame = (session, frame) -> {
+                    String kind = frame.get("kind").getAsString();
+                    String type = frame.get("type").getAsString();
+                    try {
+                        if ("event".equals(kind) && "server.telemetry".equals(type)) {
+                            telemetryPayload.set(frame.getAsJsonObject("payload"));
+                            session.sendAck(frame.get("sequence").getAsLong());
+                        }
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                };
+                EventReceipt telemetryReceipt = client.telemetry(
+                        ServerPerformance.builder()
+                                .measuredAt(Instant.parse("2026-12-12T00:00:00Z"))
+                                .tps(19.8)
+                                .mspt(11.4)
+                                .cpuPercent(21.5)
+                                .usedMemoryBytes(512L * 1024 * 1024)
+                                .maxMemoryBytes(2048L * 1024 * 1024)
+                                .systemUsedMemoryBytes(3L * 1024 * 1024 * 1024)
+                                .systemTotalMemoryBytes(8L * 1024 * 1024 * 1024)
+                                .onlinePlayers(2).maxPlayers(20).build())
+                        .get(5, TimeUnit.SECONDS);
+                assertTrue(telemetryReceipt.sequence() > invReceipt.sequence());
+                assertEquals(21.5, telemetryPayload.get().get("cpu_percent").getAsDouble(), 0.001);
+                assertEquals(8L * 1024 * 1024 * 1024, telemetryPayload.get().get("system_total_memory_bytes").getAsLong());
 
                 CountDownLatch tpsReplied = new CountDownLatch(1);
                 AtomicReference<JsonObject> tpsResponse = new AtomicReference<JsonObject>();
@@ -187,7 +219,10 @@ final class ManagedBridgeClientIntegrationTest {
                 };
                 activeSession.get().sendEnvelope("request", Capabilities.TPS_READ, "tps-1", new JsonObject(), null);
                 assertTrue(tpsReplied.await(5, TimeUnit.SECONDS));
-                assertEquals(20.0, tpsResponse.get().getAsJsonObject("payload").get("tps").getAsDouble(), 0.001);
+                JsonObject tpsPayload = tpsResponse.get().getAsJsonObject("payload");
+                assertEquals(20.0, tpsPayload.get("tps").getAsDouble(), 0.001);
+                assertEquals(14.5, tpsPayload.get("cpu_percent").getAsDouble(), 0.001);
+                assertEquals(8L * 1024 * 1024 * 1024, tpsPayload.get("system_total_memory_bytes").getAsLong());
                 assertEquals(ConnectionState.READY, client.status().state());
             } finally {
                 client.close();

@@ -43,6 +43,7 @@ public interface BridgeClient extends AutoCloseable {
     CompletableFuture<EventReceipt> left(Player player);
     CompletableFuture<EventReceipt> players(Collection<Player> players);
     CompletableFuture<EventReceipt> inventory(InventorySnapshot snapshot);
+    CompletableFuture<EventReceipt> telemetry(ServerPerformance performance);
     CompletableFuture<EventReceipt> serverReady();
     /** Nonblocking, idempotent cancellation. A new instance is required to restart. */
     @Override void close();

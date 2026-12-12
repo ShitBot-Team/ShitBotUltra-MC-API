@@ -83,13 +83,26 @@ final class ClientOptionsAndWireTest {
                 .measuredAt(Instant.parse("2026-12-06T00:00:00Z"))
                 .tps(null)
                 .tps5Minutes(19.5)
+                .cpuPercent(18.25)
+                .usedMemoryBytes(512L * 1024 * 1024)
+                .maxMemoryBytes(2048L * 1024 * 1024)
+                .systemUsedMemoryBytes(4096L * 1024 * 1024)
+                .systemTotalMemoryBytes(16384L * 1024 * 1024)
                 .onlinePlayers(4)
                 .maxPlayers(20)
                 .build();
         ServerPerformance decodedPerf = Payloads.performance(Payloads.performance(perf));
         assertNull(decodedPerf.tps());
         assertEquals(19.5, decodedPerf.tps5Minutes());
+        assertEquals(18.25, decodedPerf.cpuPercent());
+        assertEquals(4096L * 1024 * 1024, decodedPerf.systemUsedMemoryBytes());
+        assertEquals(16384L * 1024 * 1024, decodedPerf.systemTotalMemoryBytes());
         assertEquals(4, decodedPerf.onlinePlayers());
+
+        assertThrows(BridgeException.class, () -> Payloads.performance(JsonData.of(
+                "{\"measured_at\":\"2026-12-06T00:00:00Z\",\"tps\":20.0,\"online_players\":1,\"max_players\":10,\"cpu_percent\":-1}")));
+        assertThrows(BridgeException.class, () -> Payloads.performance(JsonData.of(
+                "{\"measured_at\":\"2026-12-06T00:00:00Z\",\"tps\":20.0,\"online_players\":1,\"max_players\":10,\"system_used_memory_bytes\":-5}")));
 
         LoginDecision pending = Payloads.login(JsonData.of("{\"allowed\":false,\"reason\":\"bind\",\"code\":\"12345678\",\"expires_at\":\"2026-12-06T01:00:00Z\"}"));
         assertFalse(pending.allowed());

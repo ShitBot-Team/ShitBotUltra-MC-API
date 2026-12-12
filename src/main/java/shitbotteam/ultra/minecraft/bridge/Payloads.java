@@ -62,6 +62,11 @@ public final class Payloads {
         if (p.mspt() != null) o.addProperty("mspt", p.mspt());
         o.addProperty("online_players", p.onlinePlayers()); o.addProperty("max_players", p.maxPlayers());
         o.addProperty("used_memory_bytes", p.usedMemoryBytes()); o.addProperty("max_memory_bytes", p.maxMemoryBytes());
+        if (p.cpuPercent() != null) o.addProperty("cpu_percent", p.cpuPercent());
+        if (p.systemUsedMemoryBytes() > 0 || p.systemTotalMemoryBytes() > 0) {
+            o.addProperty("system_used_memory_bytes", p.systemUsedMemoryBytes());
+            o.addProperty("system_total_memory_bytes", p.systemTotalMemoryBytes());
+        }
         return Wire.data(o);
     }
     public static ServerPerformance performance(JsonData payload) {
@@ -69,8 +74,15 @@ public final class Payloads {
         if (!o.has("tps")) throw Wire.invalid();
         return new ServerPerformance(Wire.instant(o, "measured_at"), metric(o, "tps"), metric(o, "tps_5m"), metric(o, "tps_15m"), metric(o, "mspt"),
             (int) Wire.integer(o, "online_players", 0, Integer.MAX_VALUE), (int) Wire.integer(o, "max_players", 0, Integer.MAX_VALUE),
-            o.has("used_memory_bytes") ? Wire.integer(o, "used_memory_bytes", 0, Long.MAX_VALUE) : 0,
-            o.has("max_memory_bytes") ? Wire.integer(o, "max_memory_bytes", 0, Long.MAX_VALUE) : 0);
+            optionalNonNegativeLong(o, "used_memory_bytes"),
+            optionalNonNegativeLong(o, "max_memory_bytes"),
+            metric(o, "cpu_percent"),
+            optionalNonNegativeLong(o, "system_used_memory_bytes"),
+            optionalNonNegativeLong(o, "system_total_memory_bytes"));
+    }
+    private static long optionalNonNegativeLong(JsonObject o, String key) {
+        if (!o.has(key) || o.get(key).isJsonNull()) return 0L;
+        return Wire.integer(o, key, 0, Long.MAX_VALUE);
     }
     private static Double metric(JsonObject o, String key) {
         if (!o.has(key) || o.get(key).isJsonNull()) return null;
