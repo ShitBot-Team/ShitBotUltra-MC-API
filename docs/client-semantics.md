@@ -10,7 +10,9 @@
 
 状态为 NEW → CONNECTING → HANDSHAKING → SYNCHRONIZING（按需）→ READY；暂时断线进入 BACKOFF，永久配置 / 鉴权 / 协议错误进入 FAILED，主动关闭进入 CLOSED。HTTP 409 / 暂时网络故障按退避处理；400、401、403、404、重定向或不兼容协议停止重试。修正配置后重建客户端。
 
-端点固定为 `ws(s)://host[:port]/bridge/v1`，拒绝 URL 凭据、查询参数、fragment 和重定向。回环以外要求 wss，保留 TLS 正常证书校验。节点 Token 只放在 Authorization header，连接时调用供应器重新取得；Token 采用 32–4096 个不含空白的可打印 ASCII 字符。Core 自动生成的凭据符合该格式。
+端点固定为 `ws(s)://host[:port]/bridge/v1`，拒绝 URL 凭据、查询参数、fragment 和重定向。回环以外要求 wss，保留 TLS 正常证书校验。节点 Token 只放在 Authorization header，连接时调用供应器重新取得；Token 采用 32–4096 个不含空白的可打印 ASCII 字符。Core 自动生成的凭据符合该格式。每次 WebSocket 握手同时发送 `X-SBU-Node-ID` 与 `X-SBU-Client: sbu-mc-api`（匹配 `^sbu([-/][a-zA-Z0-9_.-]{1,32})?$`，长度 3..40）。
+
+每条出站信封都包含 `"sbu": "sbu-bridge-v1"`（`Protocol.SBU_TAG`）；每条入站信封（`welcome`、`ack`、`request`、`snapshot.required`、`event.rejected`、`response`）都会在分发前严格校验 `"sbu"` 字段是否符合 `Protocol.isValidSbuTag`，缺失或格式非法按永久协议违规（`INVALID_RESPONSE` → `FAILED`）拒绝并断开连接。
 
 连接 / 握手预算为 10 秒。OkHttp 自动回应 WebSocket ping，并发送 20 秒间隔 ping；Core 同样有自己的 ping 检测。Core 禁用压缩，本客户端拒绝协商出的扩展。网络库可能先将整个帧组装为字符串，随后才检查 3 MiB 限额；应用层字节配额不是堆内存硬隔离。
 
@@ -44,13 +46,13 @@ submit 之前缓冲的成员变动已经包含在新快照中，客户端以快�
 
 注册的 handler 集合就是 hello 中声明的 capabilities。Core 还会与管理员允许的 actions 取交集。不要注册实际平台不支持的能力。客户端先验证标准 payload，再在独立线程调用 handler；handler 必须立即返回 CompletionStage，在正确平台线程执行操作。
 
-动作内容形状无效时，仅对该请求回复 INVALID_INPUT；动作玩家模式与本节点不一致时回复 IDENTITY_CONFLICT，均不进入平台回调。请求信封、序号或会话身份违反协议仍属于连接错误，不因宽容处理业务参数而放过。
+动作内容形状无效时（包括缺失或空白的密码 / 权限 / 占位符字段、或彼此冲突的 `permission`/`node`），仅对该请求回复 INVALID_INPUT；动作玩家模式与本节点不一致时回复 IDENTITY_CONFLICT，均不进入平台回调。请求信封（含 `sbu`）、序号或会话身份违反协议仍属于连接错误，不因宽容处理业务参数而放过。
 
 ActionRequest 包含原始 deadline 与 CancellationToken。令牌依据本地单调时钟控制预算，并考虑协议允许的 30 秒时钟偏差；平台应使用 `remaining()` / `isCancelled()`，并在真正执行副作用前再次检查。断线、关闭和超时都会取消令牌。
 
-完成值使用有效 JsonData；没有业务返回值时返回 `JsonData.nullValue()`，不要返回 Java null。背包响应必须属于请求的同一个 Player；TPS 取实际游戏采样，无法测量时为 null。控制台命令 actor_id 是 Core 的复合身份字符串，可能含单位分隔符；它是审计元数据，不能当 shell 参数或直接作为显示名。
+完成值使用有效 JsonData；没有业务返回值时返回 `JsonData.nullValue()`，不要返回 Java null。背包响应必须属于请求的同一个 Player；`password.reset` / `password.change` 返回的 `PasswordOperationResult`、`permission.check` 返回的 `PermissionCheckResult` 与 `placeholder.resolve` 返回的 `PlaceholderResolveResult` 同样必须与请求的 `Player`（及请求的权限节点 / 占位符原文）一致且身份模式匹配；TPS 取实际游戏采样，无法测量时为 null。控制台命令 actor_id（以及密码操作 actor_id）是 Core 的复合身份字符串，可能含单位分隔符；它是审计元数据，不能当 shell 参数或直接作为显示名。`PasswordResetRequest` 与 `PasswordChangeRequest` 的 `toString()` 不会打印明文密码，宿主同样不得记录密码到日志或命令行。
 
-默认失败或回调抛异常返回 RESULT_UNKNOWN。只有确定在任何副作用之前拒绝时才可使用 ActionRejectedException 的有限错误码。不能在部分执行之后把失败改称 FORBIDDEN / BUSY 来诱导安全重试。
+默认失败、结果验证失败或回调抛异常返回 RESULT_UNKNOWN。只有确定在任何副作用之前拒绝时才可使用 ActionRejectedException 的有限错误码。不能在部分执行之后把失败改称 FORBIDDEN / BUSY 来诱导安全重试。
 
 按 idempotency_key 和 type / payload SHA-256 保存同一客户端实例内的去重信息。相同键对应不同请求内容会被拒绝；在执行中的重复请求立即得到 RESULT_UNKNOWN，不执行第二遍。完成结果保留 5 分钟，同键重试可返回缓存结果。payload 的对象键顺序也影响摘要，复用键时必须复用相同内容。
 

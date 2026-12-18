@@ -15,6 +15,7 @@ import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 import shitbotteam.ultra.minecraft.api.*;
 
@@ -57,6 +58,35 @@ public final class BukkitHost extends JavaPlugin implements Listener {
                         throw new IllegalStateException("Game command was not confirmed");
                     }
                     return null;
+                }))
+                .onPasswordReset((request, cancellation) -> gameTask(cancellation, () -> {
+                    Plugin authPlugin = Bukkit.getPluginManager().getPlugin("AuthMe");
+                    if (authPlugin == null || !authPlugin.isEnabled()) {
+                        throw new ActionRejectedException("UNSUPPORTED_CAPABILITY");
+                    }
+                    // Dispatch login plugin password update on the main thread; never log temporaryPassword.
+                    boolean applied = applyLoginPluginPassword(
+                            request.player().name(), request.temporaryPassword(), request.requireForceChange());
+                    return new PasswordOperationResult(
+                            request.player(),
+                            applied,
+                            authPlugin.getName(),
+                            applied && request.requireForceChange(),
+                            applied ? "Temporary password applied" : "Login plugin API not wired");
+                }))
+                .onPasswordChange((request, cancellation) -> gameTask(cancellation, () -> {
+                    Plugin authPlugin = Bukkit.getPluginManager().getPlugin("AuthMe");
+                    if (authPlugin == null || !authPlugin.isEnabled()) {
+                        throw new ActionRejectedException("UNSUPPORTED_CAPABILITY");
+                    }
+                    // Never log newPassword.
+                    boolean applied = applyLoginPluginPassword(request.player().name(), request.newPassword(), false);
+                    return new PasswordOperationResult(
+                            request.player(),
+                            applied,
+                            authPlugin.getName(),
+                            false,
+                            applied ? "Password changed" : "Login plugin API not wired");
                 }))
                 .onStatus(state -> getLogger().info("Core: " + state.state() + " " + state.errorCode()))
                 .connect();
@@ -113,6 +143,12 @@ public final class BukkitHost extends JavaPlugin implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void chat(AsyncPlayerChatEvent event) {
         observe(player(event.getPlayer()).chat(event.getMessage()));
+    }
+
+    private boolean applyLoginPluginPassword(String playerName, String password, boolean requireForceChange) {
+        // Call the login plugin's Java API directly (e.g. AuthMeApi.getInstance().changePassword(playerName, password))
+        // and apply force-change metadata if supported; never log passwords or echo them to console commands.
+        return false;
     }
 
     private org.bukkit.entity.Player findPlayer(Player identity) {

@@ -34,10 +34,10 @@ bridge.player("Steve").left();          // 上报离开
 
 以上名字示例适用于离线网络。正版或转发身份使用 `bridge.player(name, uuid)`，UUID 为 `java.util.UUID`，身份模式从配置取得。可保存 `BridgePlayer` 重复调用，它不会建立新连接或缓存游戏平台对象。默认请求超时 3 秒，通过 `.requestTimeout(Duration)` 配置一次；原显式超时接口保留。
 
-游戏动作通过 `.onChat(...)`、`.onKick(...)`、`.onCommand(...)`、`.onInventory(...)`、`.onPerformance(...)` 注册，直接接收 / 返回 Java 模型，库负责 JSON 转换；亦可通过 `bridge.telemetry(performance)` 主动推送服务器 TPS / 内存 / CPU 遥测。只注册宿主实际支持的动作。回调收到取消令牌，游戏线程调度仍由宿主负责。
+游戏动作通过 `.onChat(...)`、`.onKick(...)`、`.onCommand(...)`、`.onInventory(...)`、`.onPerformance(...)`、`.onPasswordReset(...)`、`.onPasswordChange(...)`、`.onPermissionCheck(...)`、`.onPlaceholderResolve(...)` 注册，直接接收 / 返回 Java 模型，库负责 JSON 转换、强类型校验与 `sbu` 协议标记校验；亦可通过 `bridge.telemetry(performance)` 主动推送服务器 TPS / 内存 / CPU 遥测。只注册宿主实际支持的动作。回调收到取消令牌，游戏线程调度仍由宿主负责。
 
 完整 Bukkit 内嵌示例见 [examples/BukkitHost.java](examples/BukkitHost.java)；打包与线程要求见 [接入说明](docs/integration.md)，协议行为见[客户端语义](docs/client-semantics.md)。
 
-协议唯一来源是 Core；已删除 Java 不使用的 Go / JSON 副本，固定提交和摘要见 [Core 来源](docs/core-compatibility.md)。当前支持登录授权、绑定查询、聊天和玩家 / 背包 / 就绪上报及游戏动作。社交消息直接发送、图片渲染、绑定写入需先由 Core 开放 Bridge 接口。
+协议唯一来源是 Core；已删除 Java 不使用的 Go / JSON 副本，固定提交和摘要见 [Core 来源](docs/core-compatibility.md)。连接握手携带 `X-SBU-Client: sbu-mc-api` 与 `X-SBU-Node-ID`，每条信封强制校验 `sbu` 标识。当前完整支持 Bridge v1 登录授权、绑定查询、聊天、玩家 / 背包 / 遥测 / 就绪上报及全部游戏动作（广播、踢出、控制台命令、背包读取、TPS 采样、密码重置 / 修改、权限检查、占位符解析）。社交消息直接发送、图片渲染、绑定写入需先由 Core 开放 Bridge 接口。
 
 本库已通过 Java 8（`--release 8`）编译、打包与 JUnit 5 单元测试及本地回环 WebSocket 协议集成测试验证（未在外部 Bukkit / Folia / Velocity 服务端集群运行负载联调）。许可证为 [AGPL-3.0-only](LICENSE)，依赖声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

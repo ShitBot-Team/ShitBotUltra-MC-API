@@ -97,11 +97,15 @@ Java 源码仍正常 import 原包名，重定位由打包过程改写引用。�
 | `onCommand` | GameCommand、CancellationToken → CompletionStage<Void> |
 | `onInventory` | Player、CancellationToken → CompletionStage<InventorySnapshot> |
 | `onPerformance` | CancellationToken → CompletionStage<ServerPerformance> |
+| `onPasswordReset` | PasswordResetRequest、CancellationToken → CompletionStage<PasswordOperationResult> |
+| `onPasswordChange` | PasswordChangeRequest、CancellationToken → CompletionStage<PasswordOperationResult> |
+| `onPermissionCheck` | PermissionCheckRequest、CancellationToken → CompletionStage<PermissionCheckResult> |
+| `onPlaceholderResolve` | PlaceholderResolveRequest、CancellationToken → CompletionStage<PlaceholderResolveResult> |
 | `action` | 高级 ActionRequest → CompletionStage<JsonData> |
 
-库负责标准 JSON 编解码，Void 成功结果自动写为协议 null。背包必须属于请求的同一 Player；TPS 来自游戏平台，无法测量时保持 null。`ServerPerformance.builder().tps(...).cpuPercent(...).onlinePlayers(...).maxPlayers(...).usedMemoryBytes(...).maxMemoryBytes(...).systemUsedMemoryBytes(...).systemTotalMemoryBytes(...).build()` 可按需只填能采集的指标。
+库负责标准 JSON 编解码，Void 成功结果自动写为协议 null。背包、密码操作、权限检查与占位符解析响应必须属于请求的同一 Player（且权限 / 占位符原文匹配）；TPS 来自游戏平台，无法测量时保持 null。`ServerPerformance.builder().tps(...).cpuPercent(...).onlinePlayers(...).maxPlayers(...).usedMemoryBytes(...).maxMemoryBytes(...).systemUsedMemoryBytes(...).systemTotalMemoryBytes(...).build()` 可按需只填能采集的指标。
 
-permission.check / placeholder.resolve 的 JSON 形状由平台约定，可使用高级 action；Core 只透传授权请求。不要用成功空值冒充实际不支持的能力。不注册的能力不会对 Core 宣称支持。
+`password.reset` / `password.change` 应直接调用登录插件原生 Java API（不要通过控制台命令或日志明文传递密码）；`permission.check` 支持 Core 传入 `permission` 或 `node`（通过 `effectivePermission()` 统一读取），`placeholder.resolve` 应返回 `PlaceholderResolveResult`。高级 `action` 仅用于自定义扩展，同样会经过严格信封与结果校验。不要用成功空值冒充实际不支持的能力。不注册的能力不会对 Core 宣称支持。
 
 回调在库工作线程进入，必须立即返回 stage，并将游戏操作调度到 Bukkit 主线程或对应的 Folia 实体 / 区域线程；在真正执行前检查取消令牌。只有确定没有执行任何副作用时才用 ActionRejectedException；执行过程中出错保留 RESULT_UNKNOWN。控制台命令只能传给游戏命令 API。
 

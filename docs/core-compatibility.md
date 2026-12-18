@@ -1,17 +1,17 @@
 # Core 来源与兼容边界
 
-2026-12-12 与本地 Core 同步核对：
+2026-12-18 与本地 Core 同步核对：
 
-- Core：`ShitBot-Team/ShitBotUltra`，提交 `14114a68c1e29fe9acc79cf45dfa96e88fd0fb04`。
+- Core：`ShitBot-Team/ShitBotUltra`，提交 `75e095e65bf116ba35f251be041c721a0dcb4c81`。
 - MC API 基线：`fa7a42124fd48a44670c4e68ac7e7e863b28c2f5` 演进而来。
 - 调用形态参考：`easybot-team/easybot-bridge`，提交 `abdc42ce8d4801043746f82337534edb647a7d4e`；未复制其实现或协议。
 
-Bridge major 为 1，唯一来源是 Core 的 [api/bridge/v1](https://github.com/ShitBot-Team/ShitBotUltra/tree/14114a68c1e29fe9acc79cf45dfa96e88fd0fb04/api/bridge/v1)。SHA-256 基于 LF 文本，均与 Core 仓库副本一致：
+Bridge major 为 1，唯一来源是 Core 的 [api/bridge/v1](https://github.com/ShitBot-Team/ShitBotUltra/tree/75e095e65bf116ba35f251be041c721a0dcb4c81/api/bridge/v1)。SHA-256 基于 LF 文本，均与 Core 仓库副本一致：
 
 | Core 文件 | SHA-256 |
 | --- | --- |
-| `api/bridge/v1/types.go` | `04e152be4346bf1b2c309872c188e3f6e18c4643851fc3971b7a457922cc8da7` |
-| `api/bridge/v1/envelope.schema.json` | `829a8f1c5ae56ef8e12723ea849fb06db9d9d00c36c1a7ae3dbe5b54d18a4208` |
+| `api/bridge/v1/types.go` | `7dfa0d3a99dcceac51d429300bc0e3f1f6f26765b65a63689517a87ce1badea5` |
+| `api/bridge/v1/envelope.schema.json` | `31a401d2a3072c6c016d2db6b3b22477b1cebe517edec8ac85beb01445936b70` |
 
 原 `protocol/` 只用于人工核对，不参与 Java 编译和运行，现已删除。删除副本不代表删除网络编解码、确认、身份校验、重连或超时。
 
@@ -20,3 +20,5 @@ Bridge major 为 1，唯一来源是 Core 的 [api/bridge/v1](https://github.com
 协议与接口演进：
 - `BridgeClient` 新增 `identityMode()`、`requestTimeout()` 供玩家快捷调用复用配置，并新增 `telemetry(ServerPerformance)` 主动推送 `server.telemetry` 节点遥测事件。
 - `ServerPerformance` 新增可选 `cpuPercent()`、`systemUsedMemoryBytes()`、`systemTotalMemoryBytes()` 及对应 `Builder` / 12 参构造函数，原 9 参构造函数与旧 Builder 调用保持向后兼容。
+- 传输与信封校验同步 Core `sbu` 规范：握手发送 `X-SBU-Client: sbu-mc-api`（`Protocol.CLIENT_HEADER_VALUE`），所有出站信封携带 `"sbu": "sbu-bridge-v1"`（`Protocol.SBU_TAG`），所有入站信封（`welcome`、`ack`、`request`、`snapshot.required`、`event.rejected`、`response`）均通过 `Protocol.isValidSbuTag`（`^sbu([-/][a-zA-Z0-9_.-]{1,32})?$`，长度 3..40）严格校验。
+- 补全 Bridge v1 能力与强类型模型：`Capabilities` 新增 `PASSWORD_RESET`（`password.reset`）与 `PASSWORD_CHANGE`（`password.change`）；新增 `PasswordResetRequest`、`PasswordChangeRequest`、`PasswordOperationResult`、`PermissionCheckRequest`、`PermissionCheckResult`、`PlaceholderResolveRequest`、`PlaceholderResolveResult` 及对应 `ClientOptions.Builder` 钩子 `onPasswordReset`、`onPasswordChange`、`onPermissionCheck`、`onPlaceholderResolve`。
