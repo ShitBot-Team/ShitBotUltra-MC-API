@@ -57,12 +57,16 @@ final class ActionDispatcher {
     void receive(long epoch, JsonObject envelope) {
         String requestId = Protocol.id(Wire.string(envelope, "request_id"), "request ID");
         String type = Protocol.id(Wire.string(envelope, "type"), "action type");
-        String key = Protocol.id(Wire.string(envelope, "idempotency_key"), "idempotency key");
-        long timeout = Wire.integer(envelope, "timeout_ms", 1, 30000);
-        Instant deadline = Wire.instant(envelope, "deadline");
+        String key;
+        long timeout;
+        Instant deadline;
         JsonData data;
-        try { data = Wire.data(Wire.object(envelope.get("payload"))); }
-        catch (RuntimeException invalidPayload) {
+        try {
+            key = Protocol.id(Wire.string(envelope, "idempotency_key"), "idempotency key");
+            timeout = Wire.integer(envelope, "timeout_ms", 1, 30000);
+            deadline = Wire.instant(envelope, "deadline");
+            data = Wire.data(Wire.object(envelope.get("payload")));
+        } catch (RuntimeException invalidInput) {
             host.reply(epoch, type, requestId, null, "INVALID_INPUT");
             return;
         }
@@ -132,15 +136,55 @@ final class ActionDispatcher {
             case Capabilities.PLAYER_KICK: validatePlayer(Payloads.kick(data).player()); break;
             case Capabilities.COMMAND_EXECUTE: Payloads.command(data); break;
             case Capabilities.INVENTORY_READ: validatePlayer(Payloads.requestedPlayer(data)); break;
+            case Capabilities.PASSWORD_RESET: validatePlayer(Payloads.passwordResetRequest(data).player()); break;
+            case Capabilities.PASSWORD_CHANGE: validatePlayer(Payloads.passwordChangeRequest(data).player()); break;
+            case Capabilities.PERMISSION_CHECK: validatePlayer(Payloads.permissionCheckRequest(data).player()); break;
+            case Capabilities.PLACEHOLDER_RESOLVE: validatePlayer(Payloads.placeholderResolveRequest(data).player()); break;
             default: break;
         }
     }
     private void validateResult(String type, JsonData request, JsonData data) {
-        if (Capabilities.INVENTORY_READ.equals(type)) {
-            InventorySnapshot snapshot = Payloads.inventory(data);
-            validatePlayer(snapshot.player());
-            if (!snapshot.player().equals(Payloads.requestedPlayer(request))) throw Wire.invalid();
-        } else if (Capabilities.TPS_READ.equals(type)) Payloads.performance(data);
+        switch (type) {
+            case Capabilities.INVENTORY_READ: {
+                InventorySnapshot snapshot = Payloads.inventory(data);
+                validatePlayer(snapshot.player());
+                if (!snapshot.player().equals(Payloads.requestedPlayer(request))) throw Wire.invalid();
+                break;
+            }
+            case Capabilities.TPS_READ:
+                Payloads.performance(data);
+                break;
+            case Capabilities.PASSWORD_RESET:
+                validatePasswordResult(Payloads.passwordResetRequest(request).player(), data);
+                break;
+            case Capabilities.PASSWORD_CHANGE:
+                validatePasswordResult(Payloads.passwordChangeRequest(request).player(), data);
+                break;
+            case Capabilities.PERMISSION_CHECK: {
+                PermissionCheckRequest req = Payloads.permissionCheckRequest(request);
+                PermissionCheckResult res = Payloads.permissionCheckResult(data);
+                validatePlayer(res.player());
+                if (!res.player().equals(req.player()) || !res.permission().equals(req.effectivePermission())) {
+                    throw Wire.invalid();
+                }
+                break;
+            }
+            case Capabilities.PLACEHOLDER_RESOLVE: {
+                PlaceholderResolveRequest req = Payloads.placeholderResolveRequest(request);
+                PlaceholderResolveResult res = Payloads.placeholderResolveResult(data);
+                validatePlayer(res.player());
+                if (!res.player().equals(req.player())) throw Wire.invalid();
+                if (!res.text().isEmpty() && !res.text().equals(req.text())) throw Wire.invalid();
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    private void validatePasswordResult(Player expectedPlayer, JsonData data) {
+        PasswordOperationResult result = Payloads.passwordOperationResult(data);
+        validatePlayer(result.player());
+        if (!result.player().equals(expectedPlayer)) throw Wire.invalid();
     }
 
     private void finish(Entry entry, JsonElement result, String error) {

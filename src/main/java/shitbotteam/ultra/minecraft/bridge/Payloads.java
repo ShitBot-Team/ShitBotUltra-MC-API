@@ -4,6 +4,7 @@ import com.google.gson.*;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 import shitbotteam.ultra.minecraft.api.*;
 
@@ -52,6 +53,112 @@ public final class Payloads {
     public static GameCommand command(JsonData payload) {
         JsonObject o = Wire.object(payload);
         return new GameCommand(Wire.string(o, "command"), Wire.string(o, "actor_id"));
+    }
+    public static JsonData passwordResetRequest(PasswordResetRequest request) {
+        Objects.requireNonNull(request, "request");
+        JsonObject o = Wire.withPlayer(request.player());
+        o.addProperty("temporary_password", request.temporaryPassword());
+        o.addProperty("require_force_change", request.requireForceChange());
+        if (!request.reason().isEmpty()) o.addProperty("reason", request.reason());
+        o.addProperty("actor_id", request.actorId());
+        return Wire.data(o);
+    }
+    public static PasswordResetRequest passwordResetRequest(JsonData payload) {
+        JsonObject o = Wire.object(payload);
+        return new PasswordResetRequest(
+                Wire.player(o.get("player")),
+                Wire.string(o, "temporary_password"),
+                Wire.optionalBool(o, "require_force_change", false),
+                Wire.optionalString(o, "reason"),
+                Wire.string(o, "actor_id"));
+    }
+    public static JsonData passwordChangeRequest(PasswordChangeRequest request) {
+        Objects.requireNonNull(request, "request");
+        JsonObject o = Wire.withPlayer(request.player());
+        o.addProperty("new_password", request.newPassword());
+        o.addProperty("actor_id", request.actorId());
+        return Wire.data(o);
+    }
+    public static PasswordChangeRequest passwordChangeRequest(JsonData payload) {
+        JsonObject o = Wire.object(payload);
+        return new PasswordChangeRequest(
+                Wire.player(o.get("player")),
+                Wire.string(o, "new_password"),
+                Wire.string(o, "actor_id"));
+    }
+    public static JsonData passwordOperationResult(PasswordOperationResult result) {
+        Objects.requireNonNull(result, "result");
+        JsonObject o = Wire.withPlayer(result.player());
+        o.addProperty("accepted", result.accepted());
+        if (!result.plugin().isEmpty()) o.addProperty("plugin", result.plugin());
+        o.addProperty("force_change_applied", result.forceChangeApplied());
+        if (!result.message().isEmpty()) o.addProperty("message", result.message());
+        return Wire.data(o);
+    }
+    public static PasswordOperationResult passwordOperationResult(JsonData payload) {
+        JsonObject o = Wire.object(payload);
+        return new PasswordOperationResult(
+                Wire.player(o.get("player")),
+                Wire.bool(o, "accepted"),
+                Wire.optionalString(o, "plugin"),
+                Wire.optionalBool(o, "force_change_applied", false),
+                Wire.optionalString(o, "message"));
+    }
+    public static JsonData permissionCheckRequest(PermissionCheckRequest request) {
+        Objects.requireNonNull(request, "request");
+        JsonObject o = Wire.withPlayer(request.player());
+        if (!request.permission().isEmpty()) o.addProperty("permission", request.permission());
+        if (!request.node().isEmpty()) o.addProperty("node", request.node());
+        return Wire.data(o);
+    }
+    public static PermissionCheckRequest permissionCheckRequest(JsonData payload) {
+        JsonObject o = Wire.object(payload);
+        String perm = o.has("permission") && !o.get("permission").isJsonNull() ? Wire.string(o, "permission") : null;
+        String node = o.has("node") && !o.get("node").isJsonNull() ? Wire.string(o, "node") : null;
+        if ((perm != null && perm.isEmpty()) || (node != null && node.isEmpty())) throw Wire.invalid();
+        return new PermissionCheckRequest(Wire.player(o.get("player")), perm, node);
+    }
+    public static JsonData permissionCheckResult(PermissionCheckResult result) {
+        Objects.requireNonNull(result, "result");
+        JsonObject o = Wire.withPlayer(result.player());
+        o.addProperty("permission", result.permission());
+        o.addProperty("allowed", result.allowed());
+        if (!result.source().isEmpty()) o.addProperty("source", result.source());
+        return Wire.data(o);
+    }
+    public static PermissionCheckResult permissionCheckResult(JsonData payload) {
+        JsonObject o = Wire.object(payload);
+        return new PermissionCheckResult(
+                Wire.player(o.get("player")),
+                Wire.string(o, "permission"),
+                Wire.bool(o, "allowed"),
+                Wire.optionalString(o, "source"));
+    }
+    public static JsonData placeholderResolveRequest(PlaceholderResolveRequest request) {
+        Objects.requireNonNull(request, "request");
+        JsonObject o = Wire.withPlayer(request.player());
+        o.addProperty("text", request.text());
+        return Wire.data(o);
+    }
+    public static PlaceholderResolveRequest placeholderResolveRequest(JsonData payload) {
+        JsonObject o = Wire.object(payload);
+        return new PlaceholderResolveRequest(
+                Wire.player(o.get("player")),
+                Wire.string(o, "text"));
+    }
+    public static JsonData placeholderResolveResult(PlaceholderResolveResult result) {
+        Objects.requireNonNull(result, "result");
+        JsonObject o = Wire.withPlayer(result.player());
+        if (!result.text().isEmpty()) o.addProperty("text", result.text());
+        o.addProperty("result", result.result());
+        return Wire.data(o);
+    }
+    public static PlaceholderResolveResult placeholderResolveResult(JsonData payload) {
+        JsonObject o = Wire.object(payload);
+        return new PlaceholderResolveResult(
+                Wire.player(o.get("player")),
+                Wire.optionalString(o, "text"),
+                Wire.string(o, "result"));
     }
     public static JsonData performance(ServerPerformance p) {
         JsonObject o = new JsonObject();

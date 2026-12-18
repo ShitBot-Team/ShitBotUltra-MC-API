@@ -50,6 +50,37 @@ final class ClientOptionsAndWireTest {
         assertThrows(IllegalArgumentException.class, () -> ClientOptions.builder()
                 .onChat((m, c) -> CompletableFuture.completedFuture(null))
                 .onChat((m, c) -> CompletableFuture.completedFuture(null)));
+
+        ClientOptions fullHandlers = ClientOptions.builder()
+                .endpoint("ws://127.0.0.1:17880/bridge/v1")
+                .node("node-1").network("main").server("survival")
+                .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                .onPasswordReset((req, c) -> CompletableFuture.completedFuture(
+                        new PasswordOperationResult(req.player(), true, "AuthMe", req.requireForceChange(), "ok")))
+                .onPasswordChange((req, c) -> CompletableFuture.completedFuture(
+                        new PasswordOperationResult(req.player(), true, "AuthMe", false, "ok")))
+                .onPermissionCheck((req, c) -> CompletableFuture.completedFuture(
+                        new PermissionCheckResult(req.player(), req.effectivePermission(), true, "LuckPerms")))
+                .onPlaceholderResolve((req, c) -> CompletableFuture.completedFuture(
+                        new PlaceholderResolveResult(req.player(), req.text(), "Steve")))
+                .build();
+        assertTrue(fullHandlers.actions.containsKey(Capabilities.PASSWORD_RESET));
+        assertTrue(fullHandlers.actions.containsKey(Capabilities.PASSWORD_CHANGE));
+        assertTrue(fullHandlers.actions.containsKey(Capabilities.PERMISSION_CHECK));
+        assertTrue(fullHandlers.actions.containsKey(Capabilities.PLACEHOLDER_RESOLVE));
+
+        assertThrows(IllegalArgumentException.class, () -> ClientOptions.builder()
+                .onPasswordReset((r, c) -> CompletableFuture.completedFuture(null))
+                .onPasswordReset((r, c) -> CompletableFuture.completedFuture(null)));
+        assertThrows(IllegalArgumentException.class, () -> ClientOptions.builder()
+                .onPasswordChange((r, c) -> CompletableFuture.completedFuture(null))
+                .onPasswordChange((r, c) -> CompletableFuture.completedFuture(null)));
+        assertThrows(IllegalArgumentException.class, () -> ClientOptions.builder()
+                .onPermissionCheck((r, c) -> CompletableFuture.completedFuture(null))
+                .onPermissionCheck((r, c) -> CompletableFuture.completedFuture(null)));
+        assertThrows(IllegalArgumentException.class, () -> ClientOptions.builder()
+                .onPlaceholderResolve((r, c) -> CompletableFuture.completedFuture(null))
+                .onPlaceholderResolve((r, c) -> CompletableFuture.completedFuture(null)));
     }
 
     @Test
@@ -120,18 +151,99 @@ final class ClientOptionsAndWireTest {
         for (int i = 0; i < 10001; i++) tooMany.add(Player.offline("p" + i));
         assertThrows(IllegalArgumentException.class, () -> Payloads.players(tooMany));
 
-        JsonElement env = Wire.envelope(
+        JsonObject env = Wire.envelope(
                 ClientOptions.builder()
                         .endpoint("ws://127.0.0.1:17880/bridge/v1")
                         .node("n1").network("net").server("srv")
                         .identityMode(IdentityMode.OFFLINE).token(TOKEN).build(),
                 "boot-1", 7L, "control", "hello", "", new JsonObject());
-        assertEquals(7L, Wire.integer(env.getAsJsonObject(), "sequence", 1, Protocol.MAX_SEQUENCE));
+        assertEquals(7L, Wire.integer(env, "sequence", 1, Protocol.MAX_SEQUENCE));
+        assertEquals(Protocol.SBU_TAG, Wire.string(env, "sbu"));
+        assertEquals(Protocol.SBU_TAG, Wire.decodeEnvelope(env.toString(), "n1", "boot-1").get("sbu").getAsString());
+
+        JsonObject missingSbu = env.deepCopy();
+        missingSbu.remove("sbu");
+        assertThrows(BridgeException.class, () -> Wire.decodeEnvelope(missingSbu.toString(), "n1", "boot-1"));
+
+        for (String badSbu : new String[]{"", "bad", "sbu-", "sbu/", "sbu_bad", "sbu\n", " sbu"}) {
+            JsonObject bad = env.deepCopy();
+            bad.addProperty("sbu", badSbu);
+            BridgeException err = assertThrows(BridgeException.class, () -> Wire.decodeEnvelope(bad.toString(), "n1", "boot-1"));
+            assertEquals("INVALID_RESPONSE", err.code());
+        }
 
         JsonObject huge = new JsonObject();
         char[] pad = new char[Protocol.MAX_MESSAGE_BYTES];
         Arrays.fill(pad, 'x');
         huge.addProperty("blob", new String(pad));
         assertNull(ManagedBridgeClient.encodeFrame(huge));
+    }
+
+    @Test
+    void passwordPermissionAndPlaceholderPayloadsRoundTripAndRejectInvalidShapes() {
+        Player p = Player.online("Alex", UUID.fromString("12345678-1234-5678-1234-567812345678"));
+
+        PasswordResetRequest resetReq = new PasswordResetRequest(p, "Temp1234", true, "forgot", "qq:1");
+        PasswordResetRequest decodedReset = Payloads.passwordResetRequest(Payloads.passwordResetRequest(resetReq));
+        assertEquals(resetReq, decodedReset);
+        assertEquals("Temp1234", decodedReset.temporaryPassword());
+        assertTrue(decodedReset.requireForceChange());
+
+        PasswordResetRequest minimalReset = Payloads.passwordResetRequest(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"uuid\":\"12345678-1234-5678-1234-567812345678\",\"identity_mode\":\"online\"},\"temporary_password\":\"Temp1234\",\"actor_id\":\"system\"}"));
+        assertFalse(minimalReset.requireForceChange());
+        assertEquals("", minimalReset.reason());
+
+        assertThrows(BridgeException.class, () -> Payloads.passwordResetRequest(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"actor_id\":\"system\"}")));
+        assertThrows(IllegalArgumentException.class, () -> Payloads.passwordResetRequest(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"temporary_password\":\"   \",\"actor_id\":\"system\"}")));
+        assertThrows(BridgeException.class, () -> Payloads.passwordResetRequest(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"temporary_password\":\"Temp1234\",\"require_force_change\":\"yes\",\"actor_id\":\"system\"}")));
+
+        PasswordChangeRequest changeReq = new PasswordChangeRequest(p, "NewPass123", "qq:1");
+        assertEquals(changeReq, Payloads.passwordChangeRequest(Payloads.passwordChangeRequest(changeReq)));
+        assertThrows(IllegalArgumentException.class, () -> Payloads.passwordChangeRequest(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"new_password\":\"\",\"actor_id\":\"qq:1\"}")));
+
+        PasswordOperationResult opRes = new PasswordOperationResult(p, true, "AuthMe", true, "ok");
+        assertEquals(opRes, Payloads.passwordOperationResult(Payloads.passwordOperationResult(opRes)));
+        PasswordOperationResult minOp = Payloads.passwordOperationResult(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"accepted\":false}"));
+        assertFalse(minOp.accepted());
+        assertEquals("", minOp.plugin());
+        assertFalse(minOp.forceChangeApplied());
+        assertThrows(BridgeException.class, () -> Payloads.passwordOperationResult(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"}}")));
+
+        PermissionCheckRequest permByPerm = new PermissionCheckRequest(p, "sbu.admin", "");
+        assertEquals(permByPerm, Payloads.permissionCheckRequest(Payloads.permissionCheckRequest(permByPerm)));
+        PermissionCheckRequest permByNode = new PermissionCheckRequest(p, "", "sbu.vip");
+        assertEquals(permByNode, Payloads.permissionCheckRequest(Payloads.permissionCheckRequest(permByNode)));
+        assertThrows(IllegalArgumentException.class, () -> Payloads.permissionCheckRequest(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"}}")));
+        assertThrows(IllegalArgumentException.class, () -> Payloads.permissionCheckRequest(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"permission\":\"a.b\",\"node\":\"c.d\"}")));
+        assertThrows(BridgeException.class, () -> Payloads.permissionCheckRequest(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"permission\":\"\",\"node\":\"sbu.vip\"}")));
+
+        PermissionCheckResult permRes = new PermissionCheckResult(p, "sbu.admin", true, "LuckPerms");
+        assertEquals(permRes, Payloads.permissionCheckResult(Payloads.permissionCheckResult(permRes)));
+        assertThrows(BridgeException.class, () -> Payloads.permissionCheckResult(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"permission\":\"sbu.admin\"}")));
+
+        PlaceholderResolveRequest phReq = new PlaceholderResolveRequest(p, "%player_name%");
+        assertEquals(phReq, Payloads.placeholderResolveRequest(Payloads.placeholderResolveRequest(phReq)));
+        assertThrows(IllegalArgumentException.class, () -> Payloads.placeholderResolveRequest(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"text\":\"   \"}")));
+
+        PlaceholderResolveResult phRes = new PlaceholderResolveResult(p, "%player_name%", "Alex");
+        assertEquals(phRes, Payloads.placeholderResolveResult(Payloads.placeholderResolveResult(phRes)));
+        PlaceholderResolveResult emptyPhRes = Payloads.placeholderResolveResult(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"result\":\"\"}"));
+        assertEquals("", emptyPhRes.text());
+        assertEquals("", emptyPhRes.result());
+        assertThrows(BridgeException.class, () -> Payloads.placeholderResolveResult(JsonData.of(
+                "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"text\":\"%player_name%\"}")));
     }
 }

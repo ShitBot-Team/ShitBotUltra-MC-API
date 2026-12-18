@@ -243,15 +243,11 @@ public final class ManagedBridgeClient implements BridgeClient {
         send(a, Wire.envelope(options, bootId, 0, "control", "hello", "", hello));
     }
     private void receive(Attempt a, String source) {
-        JsonObject frame = Wire.object(Wire.parse(source, Protocol.MAX_MESSAGE_BYTES));
-        Wire.integer(frame, "protocol_version", Protocol.VERSION, Protocol.VERSION);
-        if (!Wire.string(frame, "node_id").equals(options.nodeId) || !Wire.string(frame, "boot_id").equals(bootId)) throw Wire.invalid();
-        Protocol.id(Wire.string(frame, "message_id"), "message ID");
-        Wire.instant(frame, "occurred_at");
+        JsonObject frame = Wire.decodeEnvelope(source, options.nodeId, bootId);
         long seq = Wire.integer(frame, "sequence", 1, Protocol.MAX_SEQUENCE);
         if (seq <= a.incoming) throw Wire.invalid();
         a.incoming = seq;
-        String kind = Wire.string(frame, "kind"), type = Protocol.id(Wire.string(frame, "type"), "message type");
+        String kind = Wire.string(frame, "kind"), type = Wire.string(frame, "type");
         if (status.state() == ConnectionState.HANDSHAKING) {
             if (!kind.equals("control") || !type.equals("welcome")) throw Wire.invalid();
             welcome(a, Wire.object(frame.get("payload"))); return;
@@ -380,7 +376,7 @@ public final class ManagedBridgeClient implements BridgeClient {
         if (call == null) return;
         if (System.nanoTime() - call.expires >= 0) { finishCall(id, null, error("RESULT_UNKNOWN")); return; }
         if (!Wire.string(frame, "type").equals(call.type)) { finishCall(id, null, error("RESULT_UNKNOWN")); return; }
-        if (frame.has("error")) {
+        if (frame.has("error") && !frame.get("error").isJsonNull()) {
             JsonObject remote = Wire.object(frame.get("error"));
             BridgeException err = new BridgeException(Wire.string(remote, "code"), Wire.string(remote, "message"));
             finishCall(id, null, err);

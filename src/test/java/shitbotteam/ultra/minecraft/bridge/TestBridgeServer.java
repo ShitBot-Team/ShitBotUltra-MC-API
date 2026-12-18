@@ -53,6 +53,10 @@ final class TestBridgeServer implements AutoCloseable {
         }
 
         void sendWelcome(String sessionId, long resumeSeq, boolean snapshotRequired) throws IOException {
+            sendWelcomeWithSbu(Protocol.SBU_TAG, sessionId, resumeSeq, snapshotRequired);
+        }
+
+        void sendWelcomeWithSbu(String sbu, String sessionId, long resumeSeq, boolean snapshotRequired) throws IOException {
             JsonObject payload = new JsonObject();
             payload.addProperty("protocol_version", Protocol.VERSION);
             payload.addProperty("session_id", sessionId);
@@ -61,18 +65,27 @@ final class TestBridgeServer implements AutoCloseable {
             payload.addProperty("max_message_bytes", Protocol.MAX_MESSAGE_BYTES);
             payload.addProperty("resume_sequence", resumeSeq);
             payload.addProperty("snapshot_required", snapshotRequired);
-            sendEnvelope("control", "welcome", "", payload, null);
+            sendEnvelopeWithSbu(sbu, "control", "welcome", "", payload, null);
         }
 
         void sendAck(long sequence) throws IOException {
+            sendAckWithSbu(Protocol.SBU_TAG, sequence);
+        }
+
+        void sendAckWithSbu(String sbu, long sequence) throws IOException {
             JsonObject payload = new JsonObject();
             payload.addProperty("sequence", sequence);
-            sendEnvelope("control", "ack", "", payload, null);
+            sendEnvelopeWithSbu(sbu, "control", "ack", "", payload, null);
         }
 
         void sendEnvelope(String kind, String type, String requestId, JsonElement payload, JsonObject error) throws IOException {
+            sendEnvelopeWithSbu(Protocol.SBU_TAG, kind, type, requestId, payload, error);
+        }
+
+        void sendEnvelopeWithSbu(String sbu, String kind, String type, String requestId, JsonElement payload, JsonObject error) throws IOException {
             JsonObject frame = new JsonObject();
             frame.addProperty("protocol_version", Protocol.VERSION);
+            if (sbu != null) frame.addProperty("sbu", sbu);
             frame.addProperty("kind", kind);
             frame.addProperty("type", type);
             frame.addProperty("message_id", UUID.randomUUID().toString());
@@ -89,6 +102,10 @@ final class TestBridgeServer implements AutoCloseable {
             if (payload != null) frame.add("payload", payload);
             if (error != null) frame.add("error", error);
             sendText(frame.toString());
+        }
+
+        long nextSequence() {
+            return seq.incrementAndGet();
         }
 
         void sendText(String text) throws IOException {
@@ -127,6 +144,8 @@ final class TestBridgeServer implements AutoCloseable {
     private final ServerSocket server;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final CopyOnWriteArrayList<Socket> sockets = new CopyOnWriteArrayList<Socket>();
+    final CopyOnWriteArrayList<HandshakeRequest> handshakes = new CopyOnWriteArrayList<HandshakeRequest>();
+    final CopyOnWriteArrayList<JsonObject> frames = new CopyOnWriteArrayList<JsonObject>();
     private final Thread acceptThread;
     volatile Function<HandshakeRequest, Integer> httpStatusFn = req -> 101;
     volatile BiConsumer<Session, JsonObject> onFrame = (s, f) -> { };
@@ -162,6 +181,7 @@ final class TestBridgeServer implements AutoCloseable {
             OutputStream out = socket.getOutputStream();
             HandshakeRequest req = readHandshake(in);
             if (req == null) return;
+            handshakes.add(req);
             int status = httpStatusFn.apply(req);
             if (status != 101) {
                 String resp = "HTTP/1.1 " + status + " Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -205,6 +225,7 @@ final class TestBridgeServer implements AutoCloseable {
                     session.sendPong(payload);
                 } else if (opcode == 0x1) {
                     JsonObject obj = JsonParser.parseString(new String(payload, StandardCharsets.UTF_8)).getAsJsonObject();
+                    frames.add(obj);
                     if (obj.has("node_id") && session.nodeId.isEmpty()) session.nodeId = obj.get("node_id").getAsString();
                     if (obj.has("boot_id") && session.bootId.isEmpty()) session.bootId = obj.get("boot_id").getAsString();
                     onFrame.accept(session, obj);

@@ -13,7 +13,10 @@ public final class Capabilities {
     public static final String TPS_READ = "tps.read";
     public static final String PERMISSION_CHECK = "permission.check";
     public static final String PLACEHOLDER_RESOLVE = "placeholder.resolve";
+    public static final String PASSWORD_RESET = "password.reset";
+    public static final String PASSWORD_CHANGE = "password.change";
     public static final Set<String> ALL = Collections.unmodifiableSet(new LinkedHashSet<String>(Arrays.asList(
-        CHAT_SEND, PLAYER_KICK, COMMAND_EXECUTE, INVENTORY_READ, TPS_READ, PERMISSION_CHECK, PLACEHOLDER_RESOLVE)));
+        CHAT_SEND, PLAYER_KICK, COMMAND_EXECUTE, INVENTORY_READ, TPS_READ,
+        PERMISSION_CHECK, PLACEHOLDER_RESOLVE, PASSWORD_RESET, PASSWORD_CHANGE)));
     private Capabilities() { }
 }

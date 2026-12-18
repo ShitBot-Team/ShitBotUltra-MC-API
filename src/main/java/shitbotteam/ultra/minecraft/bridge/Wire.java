@@ -84,6 +84,14 @@ final class Wire {
         if (v == null || !v.isJsonPrimitive() || !v.getAsJsonPrimitive().isBoolean()) throw invalid();
         return v.getAsBoolean();
     }
+    static boolean optionalBool(JsonObject o, String key, boolean defaultValue) {
+        return o.has(key) && !o.get(key).isJsonNull() ? bool(o, key) : defaultValue;
+    }
+    static String sbu(JsonObject o) {
+        String value = string(o, "sbu");
+        if (!Protocol.isValidSbuTag(value)) throw invalid();
+        return value;
+    }
     static Instant instant(JsonObject o, String key) {
         try { return Instant.parse(string(o, key)); }
         catch (java.time.format.DateTimeParseException e) { throw invalid(); }
@@ -109,6 +117,7 @@ final class Wire {
     static JsonObject envelope(ClientOptions options, String boot, long seq, String kind, String type, String requestId, JsonElement payload) {
         JsonObject o = new JsonObject();
         o.addProperty("protocol_version", Protocol.VERSION);
+        o.addProperty("sbu", Protocol.SBU_TAG);
         o.addProperty("kind", kind); o.addProperty("type", type);
         o.addProperty("message_id", java.util.UUID.randomUUID().toString());
         if (!requestId.isEmpty()) o.addProperty("request_id", requestId);
@@ -116,5 +125,19 @@ final class Wire {
         o.addProperty("sequence", seq); o.addProperty("occurred_at", Instant.now().toString());
         if (payload != null) o.add("payload", payload);
         return o;
+    }
+    static JsonObject decodeEnvelope(String source, String expectedNodeId, String expectedBootId) {
+        JsonObject frame = object(parse(source, Protocol.MAX_MESSAGE_BYTES));
+        integer(frame, "protocol_version", Protocol.VERSION, Protocol.VERSION);
+        sbu(frame);
+        if (!string(frame, "node_id").equals(expectedNodeId) || !string(frame, "boot_id").equals(expectedBootId)) throw invalid();
+        try {
+            Protocol.id(string(frame, "message_id"), "message ID");
+            Protocol.text(Protocol.id(string(frame, "type"), "message type"), "message type", 128);
+        } catch (IllegalArgumentException e) { throw invalid(); }
+        instant(frame, "occurred_at");
+        integer(frame, "sequence", 1, Protocol.MAX_SEQUENCE);
+        string(frame, "kind");
+        return frame;
     }
 }

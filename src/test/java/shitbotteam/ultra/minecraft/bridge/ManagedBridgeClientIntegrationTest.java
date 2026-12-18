@@ -4,9 +4,12 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -81,6 +84,7 @@ final class ManagedBridgeClientIntegrationTest {
             server.httpStatusFn = req -> {
                 authHeaders.add(req.headers.get("authorization"));
                 assertEquals("node-1", req.headers.get("x-sbu-node-id"));
+                assertEquals(Protocol.CLIENT_HEADER_VALUE, req.headers.get("x-sbu-client"));
                 assertEquals("/bridge/v1", req.path);
                 return 101;
             };
@@ -231,6 +235,14 @@ final class ManagedBridgeClientIntegrationTest {
             assertTrue(authHeaders.contains("Bearer " + TOKEN));
             assertTrue(observedTypes.contains("event:players.snapshot"));
             assertTrue(observedTypes.contains("event:server.ready"));
+            assertFalse(server.handshakes.isEmpty());
+            for (TestBridgeServer.HandshakeRequest req : server.handshakes) {
+                assertEquals(Protocol.CLIENT_HEADER_VALUE, req.headers.get("x-sbu-client"));
+            }
+            assertFalse(server.frames.isEmpty());
+            for (JsonObject frame : server.frames) {
+                assertEquals(Protocol.SBU_TAG, frame.get("sbu").getAsString());
+            }
         }
     }
 
@@ -320,6 +332,359 @@ final class ManagedBridgeClientIntegrationTest {
                 // Normal timeout succeeds cleanly with default 5s override; verify builder 1ms is accepted cleanly.
                 LoginDecision res = client.authorize(Player.offline("Steve"), Duration.ofSeconds(2)).get(5, TimeUnit.SECONDS);
                 assertTrue(res.allowed());
+            } finally {
+                client.close();
+                client.whenClosed().get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void rejectsMissingOrInvalidSbuOnEveryInboundEnvelopeType() throws Exception {
+        for (String badSbu : new String[]{null, "", "bad-client", "sbu-"}) {
+            assertInboundSbuProtocolViolation("welcome", badSbu);
+        }
+        assertInboundSbuProtocolViolation("ack", null);
+        assertInboundSbuProtocolViolation("ack", "invalid_sbu");
+        assertInboundSbuProtocolViolation("request", null);
+        assertInboundSbuProtocolViolation("request", "sbu-");
+        assertInboundSbuProtocolViolation("snapshot.required", null);
+        assertInboundSbuProtocolViolation("snapshot.required", "bad");
+        assertInboundSbuProtocolViolation("event.rejected", null);
+        assertInboundSbuProtocolViolation("event.rejected", "sbu/");
+        assertInboundSbuProtocolViolation("response", null);
+        assertInboundSbuProtocolViolation("response", "other");
+    }
+
+    private static void assertInboundSbuProtocolViolation(String targetEnvelope, String badSbu) throws Exception {
+        try (TestBridgeServer server = new TestBridgeServer()) {
+            AtomicReference<TestBridgeServer.Session> activeSession = new AtomicReference<TestBridgeServer.Session>();
+            AtomicInteger handlerCalls = new AtomicInteger();
+
+            server.onFrame = (session, frame) -> {
+                activeSession.set(session);
+                String kind = frame.get("kind").getAsString();
+                String type = frame.get("type").getAsString();
+                try {
+                    if ("control".equals(kind) && "hello".equals(type)) {
+                        if ("welcome".equals(targetEnvelope)) {
+                            session.sendWelcomeWithSbu(badSbu, "sess-bad", 0, false);
+                        } else {
+                            session.sendWelcome("sess-ok", 0, false);
+                        }
+                    } else if ("event".equals(kind)) {
+                        long seq = frame.get("sequence").getAsLong();
+                        if ("ack".equals(targetEnvelope)) {
+                            session.sendAckWithSbu(badSbu, seq);
+                        } else if ("snapshot.required".equals(targetEnvelope)) {
+                            session.sendEnvelopeWithSbu(badSbu, "control", "snapshot.required", "", null, null);
+                        } else if ("event.rejected".equals(targetEnvelope)) {
+                            JsonObject rej = new JsonObject();
+                            rej.addProperty("message_id", frame.get("message_id").getAsString());
+                            rej.addProperty("code", "BUSY");
+                            session.sendEnvelopeWithSbu(badSbu, "control", "event.rejected", "", rej, null);
+                        }
+                    } else if ("request".equals(kind) && "response".equals(targetEnvelope)) {
+                        JsonObject resp = new JsonObject();
+                        resp.addProperty("allowed", true);
+                        session.sendEnvelopeWithSbu(badSbu, "response", type, frame.get("request_id").getAsString(), resp, null);
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            };
+
+            BridgeClient client = ClientOptions.builder()
+                    .endpoint(server.endpoint())
+                    .node("node-1").network("main").server("survival")
+                    .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                    .onChat((msg, cancel) -> {
+                        handlerCalls.incrementAndGet();
+                        return CompletableFuture.completedFuture(null);
+                    })
+                    .connect();
+            try {
+                if ("welcome".equals(targetEnvelope)) {
+                    ExecutionException ex = assertThrows(ExecutionException.class, () -> client.start().get(5, TimeUnit.SECONDS));
+                    BridgeException be = assertInstanceOf(BridgeException.class, ex.getCause());
+                    assertEquals("INVALID_RESPONSE", be.code());
+                } else {
+                    client.start().get(5, TimeUnit.SECONDS);
+                    if ("ack".equals(targetEnvelope) || "snapshot.required".equals(targetEnvelope) || "event.rejected".equals(targetEnvelope)) {
+                        ExecutionException ex = assertThrows(ExecutionException.class,
+                                () -> client.serverReady().get(5, TimeUnit.SECONDS));
+                        BridgeException be = assertInstanceOf(BridgeException.class, ex.getCause());
+                        assertTrue("RESULT_UNKNOWN".equals(be.code()) || "INVALID_RESPONSE".equals(be.code()));
+                    } else if ("response".equals(targetEnvelope)) {
+                        ExecutionException ex = assertThrows(ExecutionException.class,
+                                () -> client.authorize(Player.offline("Steve")).get(5, TimeUnit.SECONDS));
+                        BridgeException be = assertInstanceOf(BridgeException.class, ex.getCause());
+                        assertEquals("RESULT_UNKNOWN", be.code());
+                    } else if ("request".equals(targetEnvelope)) {
+                        JsonObject payload = new JsonObject();
+                        payload.addProperty("text", "hi");
+                        payload.addProperty("origin_id", "qq:1");
+                        activeSession.get().sendEnvelopeWithSbu(badSbu, "request", Capabilities.CHAT_SEND, "req-bad-sbu", payload, null);
+                    }
+                }
+                client.whenClosed().get(5, TimeUnit.SECONDS);
+                assertEquals(ConnectionState.FAILED, client.status().state());
+                assertEquals("INVALID_RESPONSE", client.status().errorCode());
+                assertEquals(0, handlerCalls.get());
+            } finally {
+                client.close();
+            }
+        }
+    }
+
+    @Test
+    void passwordPermissionAndPlaceholderRoundTripAndValidationOverBridge() throws Exception {
+        try (TestBridgeServer server = new TestBridgeServer()) {
+            AtomicReference<TestBridgeServer.Session> activeSession = new AtomicReference<TestBridgeServer.Session>();
+            List<String> advertisedCapabilities = new CopyOnWriteArrayList<String>();
+            Map<String, JsonObject> responses = new ConcurrentHashMap<String, JsonObject>();
+            CountDownLatch allReplied = new CountDownLatch(9);
+            AtomicInteger rejectedInvocationCount = new AtomicInteger();
+
+            server.onFrame = (session, frame) -> {
+                assertEquals(Protocol.SBU_TAG, frame.get("sbu").getAsString());
+                activeSession.set(session);
+                String kind = frame.get("kind").getAsString();
+                String type = frame.get("type").getAsString();
+                try {
+                    if ("control".equals(kind) && "hello".equals(type)) {
+                        for (JsonElement cap : frame.getAsJsonObject("payload").getAsJsonArray("capabilities")) {
+                            advertisedCapabilities.add(cap.getAsString());
+                        }
+                        session.sendWelcome("sess-caps", 0, false);
+                    } else if ("response".equals(kind)) {
+                        responses.put(frame.get("request_id").getAsString(), frame);
+                        allReplied.countDown();
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            };
+
+            BridgeClient client = ClientOptions.builder()
+                    .endpoint(server.endpoint())
+                    .node("node-1").network("main").server("survival")
+                    .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                    .onPasswordReset((req, cancel) -> {
+                        if ("invalid".equals(req.reason())) {
+                            rejectedInvocationCount.incrementAndGet();
+                        }
+                        if ("mismatch".equals(req.reason())) {
+                            return CompletableFuture.completedFuture(new PasswordOperationResult(
+                                    Player.offline("SomeoneElse"), true, "AuthMe", true, "wrong"));
+                        }
+                        return CompletableFuture.completedFuture(new PasswordOperationResult(
+                                req.player(), true, "AuthMe", req.requireForceChange(), "reset applied"));
+                    })
+                    .onPasswordChange((req, cancel) -> {
+                        if ("boom".equals(req.newPassword())) {
+                            CompletableFuture<PasswordOperationResult> failed = new CompletableFuture<PasswordOperationResult>();
+                            failed.completeExceptionally(new IllegalStateException("AuthMe failure"));
+                            return failed;
+                        }
+                        return CompletableFuture.completedFuture(new PasswordOperationResult(
+                                req.player(), true, "AuthMe", false, "password changed"));
+                    })
+                    .onPermissionCheck((req, cancel) -> CompletableFuture.completedFuture(
+                            new PermissionCheckResult(req.player(), req.effectivePermission(), true, "LuckPerms")))
+                    .onPlaceholderResolve((req, cancel) -> CompletableFuture.completedFuture(
+                            new PlaceholderResolveResult(req.player(), req.text(), "Steve-20")))
+                    .connect();
+
+            try {
+                client.start().get(5, TimeUnit.SECONDS);
+                assertTrue(advertisedCapabilities.containsAll(Arrays.asList(
+                        Capabilities.PASSWORD_RESET, Capabilities.PASSWORD_CHANGE,
+                        Capabilities.PERMISSION_CHECK, Capabilities.PLACEHOLDER_RESOLVE)));
+
+                JsonObject offlineSteve = new JsonObject();
+                offlineSteve.addProperty("name", "Steve");
+                offlineSteve.addProperty("identity_mode", "offline");
+
+                JsonObject onlineSteve = new JsonObject();
+                onlineSteve.addProperty("name", "Steve");
+                onlineSteve.addProperty("uuid", "12345678-1234-5678-1234-567812345678");
+                onlineSteve.addProperty("identity_mode", "online");
+
+                // 1. password.reset happy path
+                JsonObject resetPayload = new JsonObject();
+                resetPayload.add("player", offlineSteve);
+                resetPayload.addProperty("temporary_password", "Temp1234");
+                resetPayload.addProperty("require_force_change", true);
+                resetPayload.addProperty("reason", "forgot");
+                resetPayload.addProperty("actor_id", "qq:1");
+                activeSession.get().sendEnvelope("request", Capabilities.PASSWORD_RESET, "id-reset-ok", resetPayload, null);
+
+                // 2. password.change happy path
+                JsonObject changePayload = new JsonObject();
+                changePayload.add("player", offlineSteve);
+                changePayload.addProperty("new_password", "NewPass123");
+                changePayload.addProperty("actor_id", "qq:1");
+                activeSession.get().sendEnvelope("request", Capabilities.PASSWORD_CHANGE, "id-change-ok", changePayload, null);
+
+                // 3. permission.check via "node"
+                JsonObject permNodePayload = new JsonObject();
+                permNodePayload.add("player", offlineSteve);
+                permNodePayload.addProperty("node", "sbu.admin");
+                activeSession.get().sendEnvelope("request", Capabilities.PERMISSION_CHECK, "id-perm-ok", permNodePayload, null);
+
+                // 4. placeholder.resolve happy path
+                JsonObject phPayload = new JsonObject();
+                phPayload.add("player", offlineSteve);
+                phPayload.addProperty("text", "%player_name%-%player_health%");
+                activeSession.get().sendEnvelope("request", Capabilities.PLACEHOLDER_RESOLVE, "id-ph-ok", phPayload, null);
+
+                // 5. IDENTITY_CONFLICT on password.reset
+                JsonObject conflictReset = resetPayload.deepCopy();
+                conflictReset.add("player", onlineSteve);
+                conflictReset.addProperty("reason", "invalid");
+                activeSession.get().sendEnvelope("request", Capabilities.PASSWORD_RESET, "id-reset-conflict", conflictReset, null);
+
+                // 6. INVALID_INPUT on password.change (blank new_password)
+                JsonObject invalidChange = new JsonObject();
+                invalidChange.add("player", offlineSteve);
+                invalidChange.addProperty("new_password", "   ");
+                invalidChange.addProperty("actor_id", "qq:1");
+                activeSession.get().sendEnvelope("request", Capabilities.PASSWORD_CHANGE, "id-change-invalid", invalidChange, null);
+
+                // 7. INVALID_INPUT on placeholder.resolve (blank text)
+                JsonObject invalidPh = new JsonObject();
+                invalidPh.add("player", offlineSteve);
+                invalidPh.addProperty("text", "");
+                activeSession.get().sendEnvelope("request", Capabilities.PLACEHOLDER_RESOLVE, "id-ph-invalid", invalidPh, null);
+
+                // 8. RESULT_UNKNOWN on handler error
+                JsonObject boomChange = changePayload.deepCopy();
+                boomChange.addProperty("new_password", "boom");
+                activeSession.get().sendEnvelope("request", Capabilities.PASSWORD_CHANGE, "id-change-err", boomChange, null);
+
+                // 9. RESULT_UNKNOWN on mismatched player in result
+                JsonObject mismatchReset = resetPayload.deepCopy();
+                mismatchReset.addProperty("reason", "mismatch");
+                activeSession.get().sendEnvelope("request", Capabilities.PASSWORD_RESET, "id-reset-mismatch", mismatchReset, null);
+
+                assertTrue(allReplied.await(5, TimeUnit.SECONDS));
+
+                JsonObject rReset = responses.get("id-reset-ok").getAsJsonObject("payload");
+                assertTrue(rReset.get("accepted").getAsBoolean());
+                assertEquals("AuthMe", rReset.get("plugin").getAsString());
+                assertTrue(rReset.get("force_change_applied").getAsBoolean());
+
+                JsonObject rChange = responses.get("id-change-ok").getAsJsonObject("payload");
+                assertTrue(rChange.get("accepted").getAsBoolean());
+                assertFalse(rChange.get("force_change_applied").getAsBoolean());
+
+                JsonObject rPerm = responses.get("id-perm-ok").getAsJsonObject("payload");
+                assertEquals("sbu.admin", rPerm.get("permission").getAsString());
+                assertTrue(rPerm.get("allowed").getAsBoolean());
+                assertEquals("LuckPerms", rPerm.get("source").getAsString());
+
+                JsonObject rPh = responses.get("id-ph-ok").getAsJsonObject("payload");
+                assertEquals("%player_name%-%player_health%", rPh.get("text").getAsString());
+                assertEquals("Steve-20", rPh.get("result").getAsString());
+
+                assertEquals("IDENTITY_CONFLICT", responses.get("id-reset-conflict").getAsJsonObject("error").get("code").getAsString());
+                assertEquals("INVALID_INPUT", responses.get("id-change-invalid").getAsJsonObject("error").get("code").getAsString());
+                assertEquals("INVALID_INPUT", responses.get("id-ph-invalid").getAsJsonObject("error").get("code").getAsString());
+                assertEquals("RESULT_UNKNOWN", responses.get("id-change-err").getAsJsonObject("error").get("code").getAsString());
+                assertEquals("RESULT_UNKNOWN", responses.get("id-reset-mismatch").getAsJsonObject("error").get("code").getAsString());
+                assertEquals(0, rejectedInvocationCount.get());
+                assertEquals(ConnectionState.READY, client.status().state());
+                assertEquals(Protocol.CLIENT_HEADER_VALUE, server.handshakes.get(0).headers.get("x-sbu-client"));
+            } finally {
+                client.close();
+                client.whenClosed().get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void handlesMissingIdempotencyKeyAndNullErrorFieldWithoutDroppingSession() throws Exception {
+        try (TestBridgeServer server = new TestBridgeServer()) {
+            AtomicReference<TestBridgeServer.Session> activeSession = new AtomicReference<TestBridgeServer.Session>();
+            AtomicInteger chatCalls = new AtomicInteger();
+            CountDownLatch missingKeyReplied = new CountDownLatch(1);
+            AtomicReference<JsonObject> missingKeyReply = new AtomicReference<JsonObject>();
+
+            server.onFrame = (session, frame) -> {
+                activeSession.set(session);
+                String kind = frame.get("kind").getAsString();
+                String type = frame.get("type").getAsString();
+                try {
+                    if ("control".equals(kind) && "hello".equals(type)) {
+                        session.sendWelcome("sess-edge", 0, false);
+                    } else if ("request".equals(kind) && "login.authorize".equals(type)) {
+                        JsonObject resp = new JsonObject();
+                        resp.addProperty("protocol_version", Protocol.VERSION);
+                        resp.addProperty("sbu", Protocol.SBU_TAG);
+                        resp.addProperty("kind", "response");
+                        resp.addProperty("type", type);
+                        resp.addProperty("message_id", java.util.UUID.randomUUID().toString());
+                        resp.addProperty("request_id", frame.get("request_id").getAsString());
+                        resp.addProperty("node_id", frame.get("node_id").getAsString());
+                        resp.addProperty("boot_id", frame.get("boot_id").getAsString());
+                        resp.addProperty("sequence", session.nextSequence());
+                        resp.addProperty("occurred_at", Instant.now().toString());
+                        JsonObject payload = new JsonObject();
+                        payload.addProperty("allowed", true);
+                        resp.add("payload", payload);
+                        resp.add("error", com.google.gson.JsonNull.INSTANCE);
+                        session.sendText(resp.toString());
+                    } else if ("response".equals(kind) && "req-no-idem".equals(frame.get("request_id").getAsString())) {
+                        missingKeyReply.set(frame);
+                        missingKeyReplied.countDown();
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            };
+
+            BridgeClient client = ClientOptions.builder()
+                    .endpoint(server.endpoint())
+                    .node("node-1").network("main").server("survival")
+                    .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                    .onChat((msg, c) -> {
+                        chatCalls.incrementAndGet();
+                        return CompletableFuture.completedFuture(null);
+                    })
+                    .connect();
+            try {
+                client.start().get(5, TimeUnit.SECONDS);
+
+                // Inbound request missing idempotency_key -> replies INVALID_INPUT and keeps connection READY.
+                JsonObject reqNoIdem = new JsonObject();
+                reqNoIdem.addProperty("protocol_version", Protocol.VERSION);
+                reqNoIdem.addProperty("sbu", Protocol.SBU_TAG);
+                reqNoIdem.addProperty("kind", "request");
+                reqNoIdem.addProperty("type", Capabilities.CHAT_SEND);
+                reqNoIdem.addProperty("message_id", java.util.UUID.randomUUID().toString());
+                reqNoIdem.addProperty("request_id", "req-no-idem");
+                reqNoIdem.addProperty("node_id", "node-1");
+                reqNoIdem.addProperty("boot_id", server.frames.get(0).get("boot_id").getAsString());
+                reqNoIdem.addProperty("sequence", activeSession.get().nextSequence());
+                reqNoIdem.addProperty("occurred_at", Instant.now().toString());
+                reqNoIdem.addProperty("timeout_ms", 5000);
+                reqNoIdem.addProperty("deadline", Instant.now().plusSeconds(10).toString());
+                JsonObject chatPayload = new JsonObject();
+                chatPayload.addProperty("text", "hi");
+                chatPayload.addProperty("origin_id", "qq:1");
+                reqNoIdem.add("payload", chatPayload);
+                activeSession.get().sendText(reqNoIdem.toString());
+
+                assertTrue(missingKeyReplied.await(5, TimeUnit.SECONDS));
+                assertEquals("INVALID_INPUT", missingKeyReply.get().getAsJsonObject("error").get("code").getAsString());
+                assertEquals(0, chatCalls.get());
+                assertEquals(ConnectionState.READY, client.status().state());
+
+                // Response carrying explicit "error": null succeeds cleanly.
+                LoginDecision decision = client.player("Steve").login().get(5, TimeUnit.SECONDS);
+                assertTrue(decision.allowed());
+                assertEquals(ConnectionState.READY, client.status().state());
             } finally {
                 client.close();
                 client.whenClosed().get(5, TimeUnit.SECONDS);

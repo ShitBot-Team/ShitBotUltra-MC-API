@@ -119,6 +119,18 @@ public final class ClientOptions {
             return typed(Capabilities.TPS_READ, Function.<JsonData>identity(),
                     (ignored, cancellation) -> handler.apply(cancellation), Payloads::performance);
         }
+        public Builder onPasswordReset(GameAction<PasswordResetRequest, PasswordOperationResult> handler) {
+            return typed(Capabilities.PASSWORD_RESET, Payloads::passwordResetRequest, handler, Payloads::passwordOperationResult);
+        }
+        public Builder onPasswordChange(GameAction<PasswordChangeRequest, PasswordOperationResult> handler) {
+            return typed(Capabilities.PASSWORD_CHANGE, Payloads::passwordChangeRequest, handler, Payloads::passwordOperationResult);
+        }
+        public Builder onPermissionCheck(GameAction<PermissionCheckRequest, PermissionCheckResult> handler) {
+            return typed(Capabilities.PERMISSION_CHECK, Payloads::permissionCheckRequest, handler, Payloads::permissionCheckResult);
+        }
+        public Builder onPlaceholderResolve(GameAction<PlaceholderResolveRequest, PlaceholderResolveResult> handler) {
+            return typed(Capabilities.PLACEHOLDER_RESOLVE, Payloads::placeholderResolveRequest, handler, Payloads::placeholderResolveResult);
+        }
         private <T, R> Builder typed(String capability, Function<JsonData, T> decoder,
                 GameAction<T, R> handler, Function<R, JsonData> encoder) {
             Objects.requireNonNull(handler, "handler");

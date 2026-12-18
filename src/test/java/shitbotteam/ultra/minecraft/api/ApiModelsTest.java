@@ -19,6 +19,24 @@ final class ApiModelsTest {
         assertThrows(IllegalArgumentException.class, () -> Protocol.id(" leading", "id"));
         assertThrows(IllegalArgumentException.class, () -> Protocol.id("bad\nid", "id"));
         assertThrows(IllegalArgumentException.class, () -> Protocol.localId(".dot", "id"));
+
+        assertEquals("sbu-bridge-v1", Protocol.SBU_TAG);
+        assertEquals("sbu-mc-api", Protocol.CLIENT_HEADER_VALUE);
+        StringBuilder maxSuffix = new StringBuilder();
+        for (int i = 0; i < 32; i++) maxSuffix.append('a');
+        for (String valid : new String[]{"sbu", "sbu-bridge-v1", "sbu-mc-api", "sbu-test", "sbu/1.0_a-b.c", "sbu-" + maxSuffix}) {
+            assertTrue(Protocol.isValidSbuTag(valid), "Expected valid sbu tag: " + valid);
+        }
+        for (String invalid : new String[]{null, "", "sb", "sbu-", "sbu/", "sbu_test", " sbu", "sbu ", "sbu\n", "sbu\0",
+                "sbu-" + maxSuffix + "a", "sbu-bad space", "sbu@1", "other-sbu"}) {
+            assertFalse(Protocol.isValidSbuTag(invalid), "Expected invalid sbu tag: " + invalid);
+        }
+
+        assertTrue(Capabilities.ALL.contains(Capabilities.PASSWORD_RESET));
+        assertTrue(Capabilities.ALL.contains(Capabilities.PASSWORD_CHANGE));
+        assertTrue(Capabilities.ALL.contains(Capabilities.PERMISSION_CHECK));
+        assertTrue(Capabilities.ALL.contains(Capabilities.PLACEHOLDER_RESOLVE));
+        assertEquals(9, Capabilities.ALL.size());
     }
 
     @Test
@@ -106,5 +124,83 @@ final class ApiModelsTest {
         assertFalse(cache.get().isPresent());
         assertThrows(IllegalArgumentException.class, () -> cache.update("x", Duration.ZERO));
         assertThrows(IllegalArgumentException.class, () -> cache.update("x", Duration.ofMinutes(6)));
+    }
+
+    @Test
+    void passwordPermissionAndPlaceholderModelsEnforceValidationAndImmutability() {
+        Player steve = Player.offline("Steve");
+
+        PasswordResetRequest reset = new PasswordResetRequest(steve, "TempPass123", true, null, "qq\u001fglobal\u001f100");
+        assertEquals(steve, reset.player());
+        assertEquals("TempPass123", reset.temporaryPassword());
+        assertTrue(reset.requireForceChange());
+        assertEquals("", reset.reason());
+        assertEquals("qq\u001fglobal\u001f100", reset.actorId());
+        assertFalse(reset.toString().contains("TempPass123"));
+        assertEquals(reset, new PasswordResetRequest(steve, "TempPass123", true, "", "qq\u001fglobal\u001f100"));
+        assertEquals(reset.hashCode(), new PasswordResetRequest(steve, "TempPass123", true, "", "qq\u001fglobal\u001f100").hashCode());
+
+        assertThrows(NullPointerException.class, () -> new PasswordResetRequest(null, "TempPass123", false, "", "admin"));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordResetRequest(steve, "", false, "", "admin"));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordResetRequest(steve, "   ", false, "", "admin"));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordResetRequest(steve, "bad pass", false, "", "admin"));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordResetRequest(steve, "bad\npass", false, "", "admin"));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordResetRequest(steve, "TempPass123", false, "bad\0reason", "admin"));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordResetRequest(steve, "TempPass123", false, "", ""));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordResetRequest(steve, "TempPass123", false, "", "   "));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordResetRequest(steve, "TempPass123", false, "", "bad\nactor"));
+
+        PasswordChangeRequest change = new PasswordChangeRequest(steve, "NewPass123", "system");
+        assertEquals(steve, change.player());
+        assertEquals("NewPass123", change.newPassword());
+        assertEquals("system", change.actorId());
+        assertFalse(change.toString().contains("NewPass123"));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordChangeRequest(steve, null, "system"));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordChangeRequest(steve, " ", "system"));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordChangeRequest(steve, "NewPass123", ""));
+
+        PasswordOperationResult pwResult = new PasswordOperationResult(steve, true, "AuthMe", true, null);
+        assertTrue(pwResult.accepted());
+        assertEquals("AuthMe", pwResult.plugin());
+        assertTrue(pwResult.forceChangeApplied());
+        assertEquals("", pwResult.message());
+        assertThrows(IllegalArgumentException.class, () -> new PasswordOperationResult(steve, true, "   ", false, "ok"));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordOperationResult(steve, true, "AuthMe\n", false, "ok"));
+        assertThrows(IllegalArgumentException.class, () -> new PasswordOperationResult(steve, true, "AuthMe", false, "bad\0msg"));
+
+        PermissionCheckRequest permByName = new PermissionCheckRequest(steve, "sbu.admin", "");
+        assertEquals("sbu.admin", permByName.permission());
+        assertEquals("", permByName.node());
+        assertEquals("sbu.admin", permByName.effectivePermission());
+
+        PermissionCheckRequest permByNode = new PermissionCheckRequest(steve, "", "sbu.vip");
+        assertEquals("", permByNode.permission());
+        assertEquals("sbu.vip", permByNode.node());
+        assertEquals("sbu.vip", permByNode.effectivePermission());
+
+        assertThrows(IllegalArgumentException.class, () -> new PermissionCheckRequest(steve, "", ""));
+        assertThrows(IllegalArgumentException.class, () -> new PermissionCheckRequest(steve, "   ", ""));
+        assertThrows(IllegalArgumentException.class, () -> new PermissionCheckRequest(steve, "sbu admin", ""));
+        assertThrows(IllegalArgumentException.class, () -> new PermissionCheckRequest(steve, "sbu.a", "sbu.b"));
+
+        PermissionCheckResult permResult = new PermissionCheckResult(steve, "sbu.admin", true, "LuckPerms");
+        assertTrue(permResult.allowed());
+        assertEquals("LuckPerms", permResult.source());
+        assertThrows(IllegalArgumentException.class, () -> new PermissionCheckResult(steve, "", true, "LuckPerms"));
+        assertThrows(IllegalArgumentException.class, () -> new PermissionCheckResult(steve, "sbu admin", true, "LuckPerms"));
+        assertThrows(IllegalArgumentException.class, () -> new PermissionCheckResult(steve, "sbu.admin", true, "   "));
+
+        PlaceholderResolveRequest phReq = new PlaceholderResolveRequest(steve, "%player_name%");
+        assertEquals("%player_name%", phReq.text());
+        assertThrows(IllegalArgumentException.class, () -> new PlaceholderResolveRequest(steve, null));
+        assertThrows(IllegalArgumentException.class, () -> new PlaceholderResolveRequest(steve, "   "));
+        assertThrows(IllegalArgumentException.class, () -> new PlaceholderResolveRequest(steve, "a\0b"));
+
+        PlaceholderResolveResult phRes = new PlaceholderResolveResult(steve, null, "");
+        assertEquals("", phRes.text());
+        assertEquals("", phRes.result());
+        assertThrows(IllegalArgumentException.class, () -> new PlaceholderResolveResult(steve, "   ", "Steve"));
+        assertThrows(IllegalArgumentException.class, () -> new PlaceholderResolveResult(steve, "%player_name%", null));
+        assertThrows(IllegalArgumentException.class, () -> new PlaceholderResolveResult(steve, "%player_name%", "a\0b"));
     }
 }

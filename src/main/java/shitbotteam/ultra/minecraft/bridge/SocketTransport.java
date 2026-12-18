@@ -31,7 +31,10 @@ final class SocketTransport implements AutoCloseable {
             if (c < 0x21 || c > 0x7e) throw new IllegalArgumentException("Node credential must be printable ASCII without whitespace");
         }
         Request request = new Request.Builder().url(options.endpoint.toString())
-                .header("Authorization", "Bearer " + value).header("X-SBU-Node-ID", options.nodeId).build();
+                .header("Authorization", "Bearer " + value)
+                .header("X-SBU-Node-ID", options.nodeId)
+                .header("X-SBU-Client", Protocol.CLIENT_HEADER_VALUE)
+                .build();
         AtomicBoolean terminal = new AtomicBoolean();
         WebSocket socket = http.newWebSocket(request, new WebSocketListener() {
             private void lost(WebSocket ws, String code, boolean permanent) {

@@ -1,14 +1,22 @@
 package shitbotteam.ultra.minecraft.api;
 
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Pattern;
 
 /** Shared Bridge v1 limits; no platform or JSON-library types are exposed. */
 public final class Protocol {
     public static final int VERSION = 1;
+    public static final String SBU_TAG = "sbu-bridge-v1";
+    public static final String CLIENT_HEADER_VALUE = "sbu-mc-api";
     public static final long MAX_SEQUENCE = 9007199254740991L;
     public static final int MAX_MESSAGE_BYTES = 3 * 1024 * 1024;
     public static final int MAX_JSON_BYTES = 2 * 1024 * 1024;
+    private static final Pattern SBU_TAG_PATTERN = Pattern.compile("\\Asbu([-/][a-zA-Z0-9_.-]{1,32})?\\z");
     private Protocol() { }
+
+    public static boolean isValidSbuTag(String value) {
+        return value != null && value.length() >= 3 && value.length() <= 40 && SBU_TAG_PATTERN.matcher(value).matches();
+    }
 
     public static String text(String value, String name, int maxBytes) {
         if (value == null || value.length() > maxBytes) throw new IllegalArgumentException(name + " exceeds its limit");
@@ -38,5 +46,56 @@ public final class Protocol {
         if (!value.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")) throw new IllegalArgumentException(name + " is invalid");
         return value;
     }
+
+    static String password(String value, String name) {
+        text(value, name, 256);
+        if (value.isEmpty()) throw new IllegalArgumentException(name + " is empty");
+        for (int i = 0; i < value.length();) {
+            int c = value.codePointAt(i);
+            if (space(c) || Character.isISOControl(c)) {
+                throw new IllegalArgumentException(name + " contains whitespace or a control character");
+            }
+            i += Character.charCount(c);
+        }
+        return value;
+    }
+
+    static String actorId(String value) {
+        text(value, "actor ID", 1024);
+        if (value.trim().isEmpty() || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0 || value.indexOf(0) >= 0) {
+            throw new IllegalArgumentException("Invalid actor ID");
+        }
+        return value;
+    }
+
+    static String permissionNode(String value, String name) {
+        id(value, name);
+        for (int i = 0; i < value.length();) {
+            int c = value.codePointAt(i);
+            if (space(c)) throw new IllegalArgumentException(name + " contains whitespace");
+            i += Character.charCount(c);
+        }
+        return value;
+    }
+
+    static String plainText(String value, String name, int maxBytes, boolean allowEmpty) {
+        text(value, name, maxBytes);
+        if (value.indexOf(0) >= 0) throw new IllegalArgumentException(name + " contains a NUL byte");
+        if (!allowEmpty && value.trim().isEmpty()) throw new IllegalArgumentException(name + " is empty");
+        return value;
+    }
+
+    static String singleLineOptional(String value, String name, int maxBytes) {
+        if (value == null || value.isEmpty()) return "";
+        text(value, name, maxBytes);
+        if (value.trim().isEmpty()) throw new IllegalArgumentException(name + " is blank");
+        for (int i = 0; i < value.length();) {
+            int c = value.codePointAt(i);
+            if (Character.isISOControl(c)) throw new IllegalArgumentException(name + " contains a control character");
+            i += Character.charCount(c);
+        }
+        return value;
+    }
+
     private static boolean space(int codePoint) { return Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint); }
 }
