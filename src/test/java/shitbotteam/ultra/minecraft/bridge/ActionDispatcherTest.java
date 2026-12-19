@@ -20,15 +20,16 @@ final class ActionDispatcherTest {
 
     private static final class Reply {
         final long epoch;
-        final String type, id, code;
+        final String type, id, code, message;
         final JsonElement result;
 
-        Reply(long epoch, String type, String id, JsonElement result, String code) {
+        Reply(long epoch, String type, String id, JsonElement result, String code, String message) {
             this.epoch = epoch;
             this.type = type;
             this.id = id;
             this.result = result;
             this.code = code;
+            this.message = message;
         }
     }
 
@@ -87,8 +88,8 @@ final class ActionDispatcherTest {
                 action.run();
                 return true;
             }
-            @Override public void reply(long epoch, String type, String requestId, JsonElement result, String code) {
-                replies.add(new Reply(epoch, type, requestId, result, code));
+            @Override public void reply(long epoch, String type, String requestId, JsonElement result, String code, String message) {
+                replies.add(new Reply(epoch, type, requestId, result, code, message));
             }
         });
 
@@ -141,8 +142,8 @@ final class ActionDispatcherTest {
                     action.run();
                     return true;
                 }
-                @Override public void reply(long epoch, String type, String requestId, JsonElement result, String code) {
-                    replies.add(new Reply(epoch, type, requestId, result, code));
+                @Override public void reply(long epoch, String type, String requestId, JsonElement result, String code, String message) {
+                    replies.add(new Reply(epoch, type, requestId, result, code, message));
                     done.countDown();
                 }
             });
@@ -190,8 +191,8 @@ final class ActionDispatcherTest {
                 action.run();
                 return true;
             }
-            @Override public void reply(long epoch, String type, String requestId, JsonElement result, String code) {
-                replies.add(new Reply(epoch, type, requestId, result, code));
+            @Override public void reply(long epoch, String type, String requestId, JsonElement result, String code, String message) {
+                replies.add(new Reply(epoch, type, requestId, result, code, message));
                 finished.countDown();
             }
         });
@@ -264,11 +265,11 @@ final class ActionDispatcherTest {
                     handlerCalls.incrementAndGet();
                     if ("notfound".equals(req.player().name())) {
                         CompletableFuture<PasswordOperationResult> rejected = new CompletableFuture<PasswordOperationResult>();
-                        rejected.completeExceptionally(new ActionRejectedException("NOT_FOUND"));
+                        rejected.completeExceptionally(new ActionRejectedException("NOT_FOUND", "Player is not registered in AuthMe"));
                         return rejected;
                     }
-                    return CompletableFuture.completedFuture(new PasswordOperationResult(
-                            req.player(), true, "AuthMe", false, "changed"));
+                    return CompletableFuture.completedFuture(PasswordOperationResult.accepted(
+                            req.player(), "AuthMe", false, "changed"));
                 })
                 .onPermissionCheck((req, c) -> {
                     handlerCalls.incrementAndGet();
@@ -288,16 +289,21 @@ final class ActionDispatcherTest {
                     return CompletableFuture.completedFuture(new PlaceholderResolveResult(
                             req.player(), req.text(), "Steve"));
                 })
+                .onPerformance(c -> CompletableFuture.completedFuture(ServerPerformance.builder()
+                        .measuredAt(Instant.parse("2026-12-19T00:00:00Z"))
+                        .tps(20.0)
+                        .onlinePlayers(0).maxPlayers(20)
+                        .build()))
                 .build();
 
-        CountDownLatch expectedReplies = new CountDownLatch(14);
+        CountDownLatch expectedReplies = new CountDownLatch(17);
         ActionDispatcher dispatcher = new ActionDispatcher(opts, timers, new ActionDispatcher.Host() {
             @Override public boolean post(Runnable action) {
                 action.run();
                 return true;
             }
-            @Override public void reply(long epoch, String type, String requestId, JsonElement result, String code) {
-                replies.add(new Reply(epoch, type, requestId, result, code));
+            @Override public void reply(long epoch, String type, String requestId, JsonElement result, String code, String message) {
+                replies.add(new Reply(epoch, type, requestId, result, code, message));
                 expectedReplies.countDown();
             }
         });
@@ -375,9 +381,18 @@ final class ActionDispatcherTest {
             mismatchPh.addProperty("text", "%mismatch%");
             dispatcher.receive(1L, actionEnvelope("unk-4", Capabilities.PLACEHOLDER_RESOLVE, "k-unk-4", dl, mismatchPh));
 
-            // 14. Idempotent replay of pw-1 (no extra handler invocation)
+            // 14. Idempotent replay of pw-1 and rejected rej-1 (no extra handler invocation)
             Thread.sleep(50);
             dispatcher.receive(1L, actionEnvelope("pw-1-dup", Capabilities.PASSWORD_RESET, "k-pw-1", dl, resetBody));
+            dispatcher.receive(1L, actionEnvelope("rej-1-dup", Capabilities.PASSWORD_CHANGE, "k-rej-1", dl, notFoundChange));
+
+            // 15-16. tps.read allows omitted and null payload
+            JsonObject tpsOmitted = actionEnvelope("tps-omitted", Capabilities.TPS_READ, "k-tps-omitted", dl, new JsonObject());
+            tpsOmitted.remove("payload");
+            dispatcher.receive(1L, tpsOmitted);
+
+            JsonObject tpsNull = actionEnvelope("tps-null", Capabilities.TPS_READ, "k-tps-null", dl, com.google.gson.JsonNull.INSTANCE);
+            dispatcher.receive(1L, tpsNull);
 
             assertTrue(expectedReplies.await(5, TimeUnit.SECONDS));
 
@@ -404,6 +419,14 @@ final class ActionDispatcherTest {
             assertEquals("INVALID_INPUT", findReply(replies, "bad-3").code);
             assertEquals("INVALID_INPUT", findReply(replies, "bad-4").code);
             assertEquals("NOT_FOUND", findReply(replies, "rej-1").code);
+            assertEquals("Player is not registered in AuthMe", findReply(replies, "rej-1").message);
+            assertEquals("NOT_FOUND", findReply(replies, "rej-1-dup").code);
+            assertEquals("Player is not registered in AuthMe", findReply(replies, "rej-1-dup").message);
+
+            assertNull(findReply(replies, "tps-omitted").code);
+            assertEquals(20.0, findReply(replies, "tps-omitted").result.getAsJsonObject().get("tps").getAsDouble(), 0.001);
+            assertNull(findReply(replies, "tps-null").code);
+            assertEquals(20.0, findReply(replies, "tps-null").result.getAsJsonObject().get("tps").getAsDouble(), 0.001);
 
             assertEquals("RESULT_UNKNOWN", findReply(replies, "unk-1").code);
             assertEquals("RESULT_UNKNOWN", findReply(replies, "unk-2").code);

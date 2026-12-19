@@ -79,6 +79,12 @@ final class ApiModelsTest {
 
         ActionRejectedException rejected = new ActionRejectedException("NOT_FOUND");
         assertEquals("NOT_FOUND", rejected.code());
+        assertEquals("", rejected.reason());
+        ActionRejectedException detailed = new ActionRejectedException("NOT_FOUND", "Player is not registered");
+        assertEquals("Player is not registered", detailed.reason());
+        assertEquals("Player is not registered", detailed.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new ActionRejectedException("NOT_FOUND", "   "));
+        assertThrows(IllegalArgumentException.class, () -> new ActionRejectedException("NOT_FOUND", "bad\nline"));
         assertThrows(IllegalArgumentException.class, () -> new ActionRejectedException("RESULT_UNKNOWN"));
 
         BridgeException ex = new BridgeException("RESULT_UNKNOWN", "timed out");
@@ -164,6 +170,11 @@ final class ApiModelsTest {
         assertEquals("AuthMe", pwResult.plugin());
         assertTrue(pwResult.forceChangeApplied());
         assertEquals("", pwResult.message());
+        assertEquals(pwResult, PasswordOperationResult.accepted(steve, "AuthMe", true, null));
+        PasswordOperationResult rejectedPw = PasswordOperationResult.rejected(steve, "AuthMe", "not registered");
+        assertFalse(rejectedPw.accepted());
+        assertFalse(rejectedPw.forceChangeApplied());
+        assertEquals("not registered", rejectedPw.message());
         assertThrows(IllegalArgumentException.class, () -> new PasswordOperationResult(steve, true, "   ", false, "ok"));
         assertThrows(IllegalArgumentException.class, () -> new PasswordOperationResult(steve, true, "AuthMe\n", false, "ok"));
         assertThrows(IllegalArgumentException.class, () -> new PasswordOperationResult(steve, true, "AuthMe", false, "bad\0msg"));

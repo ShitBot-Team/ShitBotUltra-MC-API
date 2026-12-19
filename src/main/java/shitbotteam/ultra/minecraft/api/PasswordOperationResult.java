@@ -10,6 +10,14 @@ public final class PasswordOperationResult {
     private final boolean forceChangeApplied;
     private final String message;
 
+    public static PasswordOperationResult accepted(Player player, String plugin, boolean forceChangeApplied, String message) {
+        return new PasswordOperationResult(player, true, plugin, forceChangeApplied, message);
+    }
+
+    public static PasswordOperationResult rejected(Player player, String plugin, String message) {
+        return new PasswordOperationResult(player, false, plugin, false, message);
+    }
+
     public PasswordOperationResult(Player player, boolean accepted, String plugin, boolean forceChangeApplied, String message) {
         this.player = Objects.requireNonNull(player, "player");
         this.accepted = accepted;

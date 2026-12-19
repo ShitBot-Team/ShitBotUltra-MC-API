@@ -14,7 +14,7 @@ import shitbotteam.ultra.minecraft.api.*;
 final class ActionDispatcher {
     interface Host {
         boolean post(Runnable action);
-        void reply(long epoch, String type, String requestId, JsonElement result, String code);
+        void reply(long epoch, String type, String requestId, JsonElement result, String code, String message);
     }
     private static final long RETENTION_NANOS = TimeUnit.MINUTES.toNanos(5);
     private static final int MAX_CACHE_BYTES = 8 * 1024 * 1024;
@@ -36,6 +36,7 @@ final class ActionDispatcher {
         boolean done;
         JsonElement result;
         String error;
+        String errorMessage;
         int bytes;
         long retainedUntil;
         ScheduledFuture<?> timer;
@@ -65,66 +66,74 @@ final class ActionDispatcher {
             key = Protocol.id(Wire.string(envelope, "idempotency_key"), "idempotency key");
             timeout = Wire.integer(envelope, "timeout_ms", 1, 30000);
             deadline = Wire.instant(envelope, "deadline");
-            data = Wire.data(Wire.object(envelope.get("payload")));
+            JsonElement rawPayload = envelope.get("payload");
+            data = Capabilities.TPS_READ.equals(type) && (rawPayload == null || rawPayload.isJsonNull())
+                    ? JsonData.emptyObject()
+                    : Wire.data(Wire.object(rawPayload));
         } catch (RuntimeException invalidInput) {
-            host.reply(epoch, type, requestId, null, "INVALID_INPUT");
+            host.reply(epoch, type, requestId, null, "INVALID_INPUT", null);
             return;
         }
         int inputBytes = data.source().getBytes(StandardCharsets.UTF_8).length;
         String hash = digest(data.source());
         clean();
         String priorKey = requestKeys.get(requestId);
-        if (priorKey != null && !priorKey.equals(key)) { host.reply(epoch, type, requestId, null, "IDENTITY_CONFLICT"); return; }
+        if (priorKey != null && !priorKey.equals(key)) { host.reply(epoch, type, requestId, null, "IDENTITY_CONFLICT", null); return; }
         Entry prior = cache.get(key);
         if (prior != null) {
-            if (!prior.type.equals(type) || !prior.hash.equals(hash)) { host.reply(epoch, type, requestId, null, "IDENTITY_CONFLICT"); return; }
-            if (prior.requestIds.size() >= 8 && !prior.requestIds.contains(requestId)) { host.reply(epoch, type, requestId, null, "BUSY"); return; }
+            if (!prior.type.equals(type) || !prior.hash.equals(hash)) { host.reply(epoch, type, requestId, null, "IDENTITY_CONFLICT", null); return; }
+            if (prior.requestIds.size() >= 8 && !prior.requestIds.contains(requestId)) { host.reply(epoch, type, requestId, null, "BUSY", null); return; }
             prior.requestIds.add(requestId); requestKeys.put(requestId, key);
-            host.reply(epoch, type, requestId, prior.done ? prior.result : null, prior.done ? prior.error : "RESULT_UNKNOWN");
+            host.reply(epoch, type, requestId, prior.done ? prior.result : null, prior.done ? prior.error : "RESULT_UNKNOWN", prior.done ? prior.errorMessage : null);
             return;
         }
         ActionHandler handler = options.actions.get(type);
-        if (handler == null) { host.reply(epoch, type, requestId, null, "UNSUPPORTED_CAPABILITY"); return; }
-        if (running >= 64 || cache.size() >= 4096 || pendingBytes + inputBytes > MAX_CACHE_BYTES) { host.reply(epoch, type, requestId, null, "BUSY"); return; }
+        if (handler == null) { host.reply(epoch, type, requestId, null, "UNSUPPORTED_CAPABILITY", null); return; }
+        if (running >= 64 || cache.size() >= 4096 || pendingBytes + inputBytes > MAX_CACHE_BYTES) { host.reply(epoch, type, requestId, null, "BUSY", null); return; }
         long budget;
         try { budget = Math.min(timeout, Duration.between(Instant.now(), deadline.plusSeconds(30)).toMillis()); }
-        catch (ArithmeticException | java.time.DateTimeException e) { host.reply(epoch, type, requestId, null, "INVALID_INPUT"); return; }
-        if (budget <= 0) { host.reply(epoch, type, requestId, null, "DEADLINE_EXCEEDED"); return; }
+        catch (ArithmeticException | java.time.DateTimeException e) { host.reply(epoch, type, requestId, null, "INVALID_INPUT", null); return; }
+        if (budget <= 0) { host.reply(epoch, type, requestId, null, "DEADLINE_EXCEEDED", null); return; }
         try { validatePayload(type, data); }
         catch (RuntimeException invalidPayload) {
             String code = invalidPayload instanceof BridgeException
                     && "IDENTITY_CONFLICT".equals(((BridgeException) invalidPayload).code())
                     ? "IDENTITY_CONFLICT" : "INVALID_INPUT";
-            host.reply(epoch, type, requestId, null, code);
+            host.reply(epoch, type, requestId, null, code, null);
             return;
         }
         Entry entry = new Entry(key, type, hash, epoch, budget, deadline, inputBytes);
         entry.requestIds.add(requestId); requestKeys.put(requestId, key); cache.put(key, entry); running++; pendingBytes += inputBytes;
-        entry.timer = timers.schedule(() -> host.post(() -> finish(entry, null, entry.invoked.get() ? "RESULT_UNKNOWN" : "DEADLINE_EXCEEDED")), budget, TimeUnit.MILLISECONDS);
+        entry.timer = timers.schedule(() -> host.post(() -> finish(entry, null, entry.invoked.get() ? "RESULT_UNKNOWN" : "DEADLINE_EXCEEDED", null)), budget, TimeUnit.MILLISECONDS);
         ActionRequest action = new ActionRequest(type, requestId, key, data, deadline, entry);
         try {
             entry.dispatch = () -> {
-                if (entry.isCancelled()) { host.post(() -> finish(entry, null, "DEADLINE_EXCEEDED")); return; }
+                if (entry.isCancelled()) { host.post(() -> finish(entry, null, "DEADLINE_EXCEEDED", null)); return; }
                 entry.invoked.set(true);
                 try {
                     CompletionStage<JsonData> result = handler.handle(action);
-                    if (result == null) { host.post(() -> finish(entry, null, "RESULT_UNKNOWN")); return; }
+                    if (result == null) { host.post(() -> finish(entry, null, "RESULT_UNKNOWN", null)); return; }
                     result.whenComplete((value, error) -> host.post(() -> {
                         if (entry.done) return;
-                        if (error != null || value == null) { finish(entry, null, failureCode(error)); return; }
+                        if (error != null || value == null) {
+                            ActionRejectedException rejected = unwrapRejected(error);
+                            finish(entry, null, rejected != null ? rejected.code() : "RESULT_UNKNOWN", rejected != null ? rejected.reason() : null);
+                            return;
+                        }
                         try {
                             JsonElement parsed = Wire.parse(value.source(), Protocol.MAX_JSON_BYTES);
                             validateResult(type, data, value);
-                            finish(entry, parsed, null);
-                        } catch (RuntimeException invalid) { finish(entry, null, "RESULT_UNKNOWN"); }
+                            finish(entry, parsed, null, null);
+                        } catch (RuntimeException invalid) { finish(entry, null, "RESULT_UNKNOWN", null); }
                     }));
                 } catch (Throwable failure) {
                     // A thrown callback may follow a side effect. Never convert it to a safe retry.
-                    host.post(() -> finish(entry, null, failureCode(failure)));
+                    ActionRejectedException rejected = unwrapRejected(failure);
+                    host.post(() -> finish(entry, null, rejected != null ? rejected.code() : "RESULT_UNKNOWN", rejected != null ? rejected.reason() : null));
                 }
             };
             handlers.execute(entry.dispatch);
-        } catch (RejectedExecutionException full) { finish(entry, null, "BUSY"); }
+        } catch (RejectedExecutionException full) { finish(entry, null, "BUSY", null); }
     }
 
     private void validatePlayer(Player player) {
@@ -187,28 +196,30 @@ final class ActionDispatcher {
         if (!result.player().equals(expectedPlayer)) throw Wire.invalid();
     }
 
-    private void finish(Entry entry, JsonElement result, String error) {
+    private void finish(Entry entry, JsonElement result, String error, String errorMessage) {
         if (entry.done) return;
-        if (error == null && entry.isCancelled()) error = "RESULT_UNKNOWN";
+        if (error == null && entry.isCancelled()) { error = "RESULT_UNKNOWN"; errorMessage = null; }
         if (error != null) result = null;
+        String safeMessage = error != null && errorMessage != null && !errorMessage.isEmpty() ? errorMessage : null;
         JsonElement firstResult = result;
         String firstError = error;
+        String firstMessage = safeMessage;
         int bytes = result == null ? 0 : result.toString().getBytes(StandardCharsets.UTF_8).length;
         // A full result-byte cache must not block unrelated actions. Preserve an
         // unknown tombstone for duplicate keys while returning this first result.
-        if (cachedBytes + bytes > MAX_CACHE_BYTES) { result = null; bytes = 0; error = "RESULT_UNKNOWN"; }
+        if (cachedBytes + bytes > MAX_CACHE_BYTES) { result = null; bytes = 0; error = "RESULT_UNKNOWN"; safeMessage = null; }
         entry.done = true; entry.cancelled.set(true); entry.retainedUntil = System.nanoTime() + RETENTION_NANOS;
-        entry.result = result; entry.error = error; entry.bytes = bytes; cachedBytes += bytes; running--;
+        entry.result = result; entry.error = error; entry.errorMessage = safeMessage; entry.bytes = bytes; cachedBytes += bytes; running--;
         pendingBytes -= entry.inputBytes;
         if (entry.dispatch != null) handlers.remove(entry.dispatch);
         entry.dispatch = null;
         if (entry.timer != null) entry.timer.cancel(false);
         // A duplicate request already received RESULT_UNKNOWN while running. Only
         // reply to the original here; cached duplicates can explicitly query later.
-        host.reply(entry.epoch, entry.type, entry.requestIds.iterator().next(), firstResult, firstError);
+        host.reply(entry.epoch, entry.type, entry.requestIds.iterator().next(), firstResult, firstError, firstMessage);
     }
     void disconnected(long epoch) {
-        for (Entry entry : cache.values()) if (entry.epoch == epoch && !entry.done) finish(entry, null, "RESULT_UNKNOWN");
+        for (Entry entry : cache.values()) if (entry.epoch == epoch && !entry.done) finish(entry, null, "RESULT_UNKNOWN", null);
         handlers.getQueue().clear();
     }
     private void clean() {
@@ -227,9 +238,9 @@ final class ActionDispatcher {
         for (Entry entry : cache.values()) { entry.cancelled.set(true); if (entry.timer != null) entry.timer.cancel(false); }
         handlers.shutdownNow(); cache.clear(); requestKeys.clear();
     }
-    private static String failureCode(Throwable error) {
+    private static ActionRejectedException unwrapRejected(Throwable error) {
         for (int depth = 0; depth < 16 && (error instanceof CompletionException || error instanceof ExecutionException); depth++) error = error.getCause();
-        return error instanceof ActionRejectedException ? ((ActionRejectedException) error).code() : "RESULT_UNKNOWN";
+        return error instanceof ActionRejectedException ? (ActionRejectedException) error : null;
     }
     private static String digest(String text) {
         try {

@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import shitbotteam.ultra.minecraft.api.*;
 
 /** Explicit codec: no reflection over public DTOs, duplicate keys or permissive Gson parsing. */
@@ -93,7 +94,7 @@ final class Wire {
         return value;
     }
     static Instant instant(JsonObject o, String key) {
-        try { return Instant.parse(string(o, key)); }
+        try { return OffsetDateTime.parse(string(o, key)).toInstant(); }
         catch (java.time.format.DateTimeParseException e) { throw invalid(); }
     }
     static JsonData data(JsonElement value) {

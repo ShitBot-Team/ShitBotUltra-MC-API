@@ -130,7 +130,7 @@ public final class ManagedBridgeClient implements BridgeClient {
                 transport = new SocketTransport();
                 actions = new ActionDispatcher(options, timers, new ActionDispatcher.Host() {
                     @Override public boolean post(Runnable action) { return ManagedBridgeClient.this.post(action); }
-                    @Override public void reply(long epoch, String type, String id, JsonElement value, String code) { replyAction(epoch, type, id, value, code); }
+                    @Override public void reply(long epoch, String type, String id, JsonElement value, String code, String message) { replyAction(epoch, type, id, value, code, message); }
                 });
                 connect();
             }
@@ -308,7 +308,7 @@ public final class ManagedBridgeClient implements BridgeClient {
         for (Event e : coveredBySnapshot) e.sequence = snapshot.sequence;
     }
     private void acknowledge(Attempt a, JsonObject value) {
-        long ack = Wire.integer(value, "sequence", 1, Protocol.MAX_SEQUENCE);
+        long ack = Wire.integer(value, "sequence", 0, Protocol.MAX_SEQUENCE);
         if (ack == lastAck) return;
         if (ack < lastAck || ack > highestEventSequence || !sent.containsKey(ack)) throw Wire.invalid();
         lastAck = ack;
@@ -486,13 +486,14 @@ public final class ManagedBridgeClient implements BridgeClient {
         if (a.socket.queueSize() + bytes > MAX_TRANSPORT_BYTES || !a.socket.send(text)) { lost(a, "BUSY", false); return false; }
         return true;
     }
-    private void replyAction(long epoch, String type, String id, JsonElement payload, String code) {
+    private void replyAction(long epoch, String type, String id, JsonElement payload, String code, String message) {
         Attempt a = current;
         if (stopping.get() || a == null || a.epoch != epoch) return;
         if (sequence >= Protocol.MAX_SEQUENCE) { fail("SESSION_EXPIRED"); return; }
         JsonObject frame = nextFrame("response", type, id, code == null ? payload : null);
         if (code != null) {
-            JsonObject err = new JsonObject(); err.addProperty("code", code); err.addProperty("message", "Game action was not confirmed: " + code); frame.add("error", err);
+            String safeMessage = message != null && !message.isEmpty() ? message : "Game action was not confirmed: " + code;
+            JsonObject err = new JsonObject(); err.addProperty("code", code); err.addProperty("message", safeMessage); frame.add("error", err);
         }
         String encoded = encodeFrame(frame);
         if (encoded == null) {

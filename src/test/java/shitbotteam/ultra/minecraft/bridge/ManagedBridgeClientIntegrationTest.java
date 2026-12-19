@@ -443,7 +443,7 @@ final class ManagedBridgeClientIntegrationTest {
             AtomicReference<TestBridgeServer.Session> activeSession = new AtomicReference<TestBridgeServer.Session>();
             List<String> advertisedCapabilities = new CopyOnWriteArrayList<String>();
             Map<String, JsonObject> responses = new ConcurrentHashMap<String, JsonObject>();
-            CountDownLatch allReplied = new CountDownLatch(9);
+            CountDownLatch allReplied = new CountDownLatch(10);
             AtomicInteger rejectedInvocationCount = new AtomicInteger();
 
             server.onFrame = (session, frame) -> {
@@ -482,13 +482,18 @@ final class ManagedBridgeClientIntegrationTest {
                                 req.player(), true, "AuthMe", req.requireForceChange(), "reset applied"));
                     })
                     .onPasswordChange((req, cancel) -> {
+                        if ("unregistered".equals(req.player().name())) {
+                            CompletableFuture<PasswordOperationResult> rejected = new CompletableFuture<PasswordOperationResult>();
+                            rejected.completeExceptionally(new ActionRejectedException("NOT_FOUND", "Player is not registered in AuthMe"));
+                            return rejected;
+                        }
                         if ("boom".equals(req.newPassword())) {
                             CompletableFuture<PasswordOperationResult> failed = new CompletableFuture<PasswordOperationResult>();
                             failed.completeExceptionally(new IllegalStateException("AuthMe failure"));
                             return failed;
                         }
-                        return CompletableFuture.completedFuture(new PasswordOperationResult(
-                                req.player(), true, "AuthMe", false, "password changed"));
+                        return CompletableFuture.completedFuture(PasswordOperationResult.accepted(
+                                req.player(), "AuthMe", false, "password changed"));
                     })
                     .onPermissionCheck((req, cancel) -> CompletableFuture.completedFuture(
                             new PermissionCheckResult(req.player(), req.effectivePermission(), true, "LuckPerms")))
@@ -568,6 +573,14 @@ final class ManagedBridgeClientIntegrationTest {
                 mismatchReset.addProperty("reason", "mismatch");
                 activeSession.get().sendEnvelope("request", Capabilities.PASSWORD_RESET, "id-reset-mismatch", mismatchReset, null);
 
+                // 10. ActionRejectedException preserves safe diagnostic message
+                JsonObject unregisteredChange = changePayload.deepCopy();
+                JsonObject unregPlayer = new JsonObject();
+                unregPlayer.addProperty("name", "unregistered");
+                unregPlayer.addProperty("identity_mode", "offline");
+                unregisteredChange.add("player", unregPlayer);
+                activeSession.get().sendEnvelope("request", Capabilities.PASSWORD_CHANGE, "id-change-unreg", unregisteredChange, null);
+
                 assertTrue(allReplied.await(5, TimeUnit.SECONDS));
 
                 JsonObject rReset = responses.get("id-reset-ok").getAsJsonObject("payload");
@@ -593,6 +606,8 @@ final class ManagedBridgeClientIntegrationTest {
                 assertEquals("INVALID_INPUT", responses.get("id-ph-invalid").getAsJsonObject("error").get("code").getAsString());
                 assertEquals("RESULT_UNKNOWN", responses.get("id-change-err").getAsJsonObject("error").get("code").getAsString());
                 assertEquals("RESULT_UNKNOWN", responses.get("id-reset-mismatch").getAsJsonObject("error").get("code").getAsString());
+                assertEquals("NOT_FOUND", responses.get("id-change-unreg").getAsJsonObject("error").get("code").getAsString());
+                assertEquals("Player is not registered in AuthMe", responses.get("id-change-unreg").getAsJsonObject("error").get("message").getAsString());
                 assertEquals(0, rejectedInvocationCount.get());
                 assertEquals(ConnectionState.READY, client.status().state());
                 assertEquals(Protocol.CLIENT_HEADER_VALUE, server.handshakes.get(0).headers.get("x-sbu-client"));
@@ -680,6 +695,9 @@ final class ManagedBridgeClientIntegrationTest {
                 assertEquals("INVALID_INPUT", missingKeyReply.get().getAsJsonObject("error").get("code").getAsString());
                 assertEquals(0, chatCalls.get());
                 assertEquals(ConnectionState.READY, client.status().state());
+
+                // Send ack with sequence 0 before any event -> ignored safely per schema minimum 0.
+                activeSession.get().sendAck(0L);
 
                 // Response carrying explicit "error": null succeeds cleanly.
                 LoginDecision decision = client.player("Steve").login().get(5, TimeUnit.SECONDS);

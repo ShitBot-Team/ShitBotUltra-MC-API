@@ -100,6 +100,11 @@ final class ClientOptionsAndWireTest {
         JsonObject nullable = Wire.object(Wire.parse("{\"name\":\"Steve\",\"opt\":null}", 1024));
         assertEquals("", Wire.optionalString(nullable, "opt"));
         assertEquals("", Wire.optionalString(nullable, "missing"));
+
+        JsonObject timestamps = Wire.object(Wire.parse(
+                "{\"z\":\"2026-12-19T08:00:00Z\",\"plus8\":\"2026-12-19T16:00:00+08:00\",\"bad\":\"not-a-time\"}", 1024));
+        assertEquals(Wire.instant(timestamps, "z"), Wire.instant(timestamps, "plus8"));
+        assertThrows(BridgeException.class, () -> Wire.instant(timestamps, "bad"));
     }
 
     @Test
