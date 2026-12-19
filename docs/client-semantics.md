@@ -52,7 +52,7 @@ ActionRequest 包含原始 deadline 与 CancellationToken。令牌依据本地�
 
 完成值使用有效 JsonData；没有业务返回值时返回 `JsonData.nullValue()`，不要返回 Java null。背包响应必须属于请求的同一个 Player；`password.reset` / `password.change` 返回的 `PasswordOperationResult`、`permission.check` 返回的 `PermissionCheckResult` 与 `placeholder.resolve` 返回的 `PlaceholderResolveResult` 同样必须与请求的 `Player`（及请求的权限节点 / 占位符原文）一致且身份模式匹配；TPS 取实际游戏采样，无法测量时为 null。控制台命令 actor_id（以及密码操作 actor_id）是 Core 的复合身份字符串，可能含单位分隔符；它是审计元数据，不能当 shell 参数或直接作为显示名。`PasswordResetRequest` 与 `PasswordChangeRequest` 的 `toString()` 不会打印明文密码，宿主同样不得记录密码到日志或命令行。
 
-默认失败、结果验证失败或回调抛异常返回 RESULT_UNKNOWN。只有确定在任何副作用之前拒绝时才可使用 ActionRejectedException 的有限错误码。不能在部分执行之后把失败改称 FORBIDDEN / BUSY 来诱导安全重试。
+默认失败、结果验证失败或回调抛异常返回 RESULT_UNKNOWN。只有确定在任何副作用之前拒绝时才可使用 ActionRejectedException 的有限错误码（可选附带不含密码的单行诊断信息，最大 256 UTF-8 字节，会原样回传并在幂等缓存期间复用）。不能在部分执行之后把失败改称 FORBIDDEN / BUSY 来诱导安全重试。
 
 按 idempotency_key 和 type / payload SHA-256 保存同一客户端实例内的去重信息。相同键对应不同请求内容会被拒绝；在执行中的重复请求立即得到 RESULT_UNKNOWN，不执行第二遍。完成结果保留 5 分钟，同键重试可返回缓存结果。payload 的对象键顺序也影响摘要，复用键时必须复用相同内容。
 

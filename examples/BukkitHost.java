@@ -62,31 +62,20 @@ public final class BukkitHost extends JavaPlugin implements Listener {
                 .onPasswordReset((request, cancellation) -> gameTask(cancellation, () -> {
                     Plugin authPlugin = Bukkit.getPluginManager().getPlugin("AuthMe");
                     if (authPlugin == null || !authPlugin.isEnabled()) {
-                        throw new ActionRejectedException("UNSUPPORTED_CAPABILITY");
+                        throw new ActionRejectedException("UNSUPPORTED_CAPABILITY", "AuthMe is not installed or enabled");
                     }
-                    // Dispatch login plugin password update on the main thread; never log temporaryPassword.
-                    boolean applied = applyLoginPluginPassword(
-                            request.player().name(), request.temporaryPassword(), request.requireForceChange());
-                    return new PasswordOperationResult(
-                            request.player(),
-                            applied,
-                            authPlugin.getName(),
-                            applied && request.requireForceChange(),
-                            applied ? "Temporary password applied" : "Login plugin API not wired");
+                    // EasyBot-style sub-server AuthMe API flow on the main thread; never log temporaryPassword.
+                    return applyAuthMePassword(
+                            authPlugin, request.player(), request.temporaryPassword(), request.requireForceChange(), true);
                 }))
                 .onPasswordChange((request, cancellation) -> gameTask(cancellation, () -> {
                     Plugin authPlugin = Bukkit.getPluginManager().getPlugin("AuthMe");
                     if (authPlugin == null || !authPlugin.isEnabled()) {
-                        throw new ActionRejectedException("UNSUPPORTED_CAPABILITY");
+                        throw new ActionRejectedException("UNSUPPORTED_CAPABILITY", "AuthMe is not installed or enabled");
                     }
                     // Never log newPassword.
-                    boolean applied = applyLoginPluginPassword(request.player().name(), request.newPassword(), false);
-                    return new PasswordOperationResult(
-                            request.player(),
-                            applied,
-                            authPlugin.getName(),
-                            false,
-                            applied ? "Password changed" : "Login plugin API not wired");
+                    return applyAuthMePassword(
+                            authPlugin, request.player(), request.newPassword(), false, false);
                 }))
                 .onStatus(state -> getLogger().info("Core: " + state.state() + " " + state.errorCode()))
                 .connect();
@@ -145,10 +134,27 @@ public final class BukkitHost extends JavaPlugin implements Listener {
         observe(player(event.getPlayer()).chat(event.getMessage()));
     }
 
-    private boolean applyLoginPluginPassword(String playerName, String password, boolean requireForceChange) {
-        // Call the login plugin's Java API directly (e.g. AuthMeApi.getInstance().changePassword(playerName, password))
-        // and apply force-change metadata if supported; never log passwords or echo them to console commands.
-        return false;
+    private PasswordOperationResult applyAuthMePassword(
+            Plugin authPlugin, Player identity, String password, boolean requireForceChange, boolean isReset) {
+        // Reference flow matching EasyBot's AuthMeUtils integration (implement in ShitBotUltra-Minecraft):
+        //   AuthMeApi api = AuthMeApi.getInstance();
+        //   if (!api.isRegistered(identity.name())) {
+        //       throw new ActionRejectedException("NOT_FOUND", "Player is not registered in AuthMe");
+        //   }
+        //   api.changePassword(identity.name(), password); // never log password or send via console command
+        //   boolean forceLogoutApplied = false;
+        //   if (requireForceChange) {
+        //       org.bukkit.entity.Player online = findPlayer(identity);
+        //       if (online != null && online.isOnline()) {
+        //           api.forceLogout(online);
+        //           forceLogoutApplied = true;
+        //       }
+        //   }
+        //   return PasswordOperationResult.accepted(identity, authPlugin.getName(), forceLogoutApplied,
+        //           isReset ? "Temporary password applied" : "Password changed");
+        // AuthMe v3 API does not store a persistent force-change flag for offline players, so
+        // forceChangeApplied should stay false when forceLogout did not run.
+        return PasswordOperationResult.rejected(identity, authPlugin.getName(), "AuthMe API not wired in example host");
     }
 
     private org.bukkit.entity.Player findPlayer(Player identity) {
