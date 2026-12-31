@@ -40,6 +40,16 @@ public final class ClientOptions {
     }
 
     public static Builder builder() { return new Builder(); }
+    public String nodeId() { return nodeId; }
+    public String networkId() { return networkId; }
+    public String serverId() { return serverId; }
+    public String adapterVersion() { return adapterVersion; }
+    public String mcApiVersion() { return Protocol.API_VERSION; }
+    public String platform() { return platform; }
+    public String minecraftVersion() { return minecraftVersion; }
+    public IdentityMode identityMode() { return identityMode; }
+    public Duration requestTimeout() { return requestTimeout; }
+    public java.util.Set<String> capabilities() { return Collections.unmodifiableSet(actions.keySet()); }
     /** Retained for existing source integrations; prefer the named setters. */
     public static Builder builder(URI endpoint, String nodeId, String networkId, String serverId, IdentityMode mode) {
         return builder().endpoint(endpoint).node(nodeId).network(networkId).server(serverId).identityMode(mode);
@@ -64,7 +74,7 @@ public final class ClientOptions {
         private URI endpoint;
         private String nodeId, networkId, serverId;
         private IdentityMode identityMode;
-        private String adapterVersion = "0.2.0", platform = "custom", minecraftVersion = "unknown";
+        private String adapterVersion = "unknown", platform = "custom", minecraftVersion = "unknown";
         private Supplier<String> token;
         private SnapshotProvider snapshots;
         private Duration requestTimeout = Duration.ofSeconds(3);

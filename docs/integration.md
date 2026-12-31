@@ -73,16 +73,17 @@ Java 源码仍正常 import 原包名，重定位由打包过程改写引用。�
 
 | 常用调用 | 对应操作 |
 | --- | --- |
-| `bridge.player(name).login()` | 离线网络登录授权 |
-| `bridge.player(name, uuid).login()` | 使用配置中的身份模式和该 UUID 授权 |
-| `bridge.player(name, uuid).binding()` | 查询该网络内的绑定 / 白名单 |
+| `bridge.player(name).login()` / `.login(timeout)` | 离线网络登录授权 |
+| `bridge.player(name, uuid).login()` / `.login(timeout)` | 使用配置中的身份模式和该 UUID 授权 |
+| `bridge.player(name, uuid).binding()` / `.binding(timeout)` | 查询该网络内的绑定 / 白名单 |
 | `bridge.player(name, uuid).chat(text)` | 转发原生游戏聊天 |
 | `bridge.player(name, uuid).chat(text, originId)` | 保留 Core 消息来源以防回环 |
 | `bridge.player(name, uuid).joined()` / `.left()` | 上报玩家进退 |
-| `bridge.player(name, uuid).inventory(data)` | 上报刚采集的 JSON 背包数据，自动附加采集时间和玩家 |
+| `bridge.player(name, uuid).inventory(data)` / `.inventory(data, capturedAt)` | 上报刚采集的 JSON 背包数据 |
 | `bridge.players(players)` | 提交完整在线快照 |
 | `bridge.telemetry(performance)` | 主动上报当前服务器 TPS / 内存 / CPU 遥测（`server.telemetry` 事件） |
 | `bridge.serverReady()` | 平台实际就绪后上报 |
+| `bridge.compatibility()` / `bridge.supportsServerFeature(name)` | 查看 Core 返回的版本兼容性结论、更新提示与服务端特性 |
 
 这些返回 CompletableFuture，不会同步等待网络。名字单参数仅限 OFFLINE；ONLINE / FORWARDED 缺少 UUID 会立即拒绝。不会自动把名字推导成正版 UUID。快照可用 `bridge.player(name, uuid).identity()` 取得平台中立 Player。
 
@@ -103,7 +104,7 @@ Java 源码仍正常 import 原包名，重定位由打包过程改写引用。�
 | `onPlaceholderResolve` | PlaceholderResolveRequest、CancellationToken → CompletionStage<PlaceholderResolveResult> |
 | `action` | 高级 ActionRequest → CompletionStage<JsonData> |
 
-库负责标准 JSON 编解码，Void 成功结果自动写为协议 null。背包、密码操作、权限检查与占位符解析响应必须属于请求的同一 Player（且权限 / 占位符原文匹配）；TPS 来自游戏平台，无法测量时保持 null。`ServerPerformance.builder().tps(...).cpuPercent(...).onlinePlayers(...).maxPlayers(...).usedMemoryBytes(...).maxMemoryBytes(...).systemUsedMemoryBytes(...).systemTotalMemoryBytes(...).build()` 可按需只填能采集的指标。
+库负责标准 JSON 编解码，Void 成功结果自动写为协议 null。背包、密码操作、权限检查与占位符解析响应必须属于请求的同一 Player（且权限 / 占位符原文匹配）；TPS 来自游戏平台，无法测量时保持 null。`ServerPerformance.builder().currentJvmMemory().tps(...).cpuPercent(...).onlinePlayers(...).maxPlayers(...).systemUsedMemoryBytes(...).systemTotalMemoryBytes(...).build()` 可按需只填能采集的指标（`currentJvmMemory()` 会自动读取当前 JVM 堆使用量与上限）。
 
 `password.reset` / `password.change` 应直接调用登录插件原生 Java API（不要通过控制台命令或日志明文传递密码）；`permission.check` 支持 Core 传入 `permission` 或 `node`（通过 `effectivePermission()` 统一读取），`placeholder.resolve` 应返回 `PlaceholderResolveResult`。高级 `action` 仅用于自定义扩展，同样会经过严格信封与结果校验。不要用成功空值冒充实际不支持的能力。不注册的能力不会对 Core 宣称支持。
 

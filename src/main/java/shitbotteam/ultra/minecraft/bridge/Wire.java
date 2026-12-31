@@ -71,6 +71,34 @@ final class Wire {
     static String optionalString(JsonObject o, String key) {
         return o.has(key) && !o.get(key).isJsonNull() ? string(o, key) : "";
     }
+    static String optionalLenientString(JsonObject o, String key) {
+        if (!o.has(key) || o.get(key).isJsonNull()) return "";
+        JsonElement v = o.get(key);
+        return v.isJsonPrimitive() && v.getAsJsonPrimitive().isString() ? v.getAsString() : "";
+    }
+    static int optionalInt(JsonObject o, String key, int defaultValue, int min, int max) {
+        if (!o.has(key) || o.get(key).isJsonNull()) return defaultValue;
+        return (int) integer(o, key, min, max);
+    }
+    static JsonObject optionalObject(JsonObject o, String key) {
+        if (!o.has(key) || o.get(key).isJsonNull()) return null;
+        return object(o.get(key));
+    }
+    static java.util.List<String> optionalStringList(JsonObject o, String key, int maxItems) {
+        if (!o.has(key) || o.get(key).isJsonNull()) return java.util.Collections.emptyList();
+        JsonElement el = o.get(key);
+        if (!el.isJsonArray()) return java.util.Collections.emptyList();
+        JsonArray arr = el.getAsJsonArray();
+        java.util.List<String> out = new java.util.ArrayList<String>(Math.min(arr.size(), maxItems));
+        for (int i = 0; i < arr.size() && out.size() < maxItems; i++) {
+            JsonElement item = arr.get(i);
+            if (item != null && item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()) {
+                String val = item.getAsString();
+                if (!val.isEmpty() && val.length() <= 128) out.add(val);
+            }
+        }
+        return out;
+    }
     static long integer(JsonObject o, String key, long min, long max) {
         JsonElement v = o.get(key);
         if (v == null || !v.isJsonPrimitive() || !v.getAsJsonPrimitive().isNumber()) throw invalid();
@@ -116,8 +144,11 @@ final class Wire {
         JsonObject o = new JsonObject(); o.add("player", player(p)); return o;
     }
     static JsonObject envelope(ClientOptions options, String boot, long seq, String kind, String type, String requestId, JsonElement payload) {
+        return envelope(Protocol.VERSION, options, boot, seq, kind, type, requestId, payload);
+    }
+    static JsonObject envelope(int protocolVersion, ClientOptions options, String boot, long seq, String kind, String type, String requestId, JsonElement payload) {
         JsonObject o = new JsonObject();
-        o.addProperty("protocol_version", Protocol.VERSION);
+        o.addProperty("protocol_version", protocolVersion);
         o.addProperty("sbu", Protocol.SBU_TAG);
         o.addProperty("kind", kind); o.addProperty("type", type);
         o.addProperty("message_id", java.util.UUID.randomUUID().toString());
@@ -128,8 +159,17 @@ final class Wire {
         return o;
     }
     static JsonObject decodeEnvelope(String source, String expectedNodeId, String expectedBootId) {
+        return decodeEnvelope(source, expectedNodeId, expectedBootId, Protocol.VERSION);
+    }
+    static JsonObject decodeEnvelope(String source, String expectedNodeId, String expectedBootId, int expectedVersion) {
+        JsonObject frame = decodeHandshakeEnvelope(source, expectedNodeId, expectedBootId);
+        integer(frame, "protocol_version", expectedVersion, expectedVersion);
+        return frame;
+    }
+    /** Validates frame structure and sbu/identity/sequence without rejecting mismatched protocol_version yet. */
+    static JsonObject decodeHandshakeEnvelope(String source, String expectedNodeId, String expectedBootId) {
         JsonObject frame = object(parse(source, Protocol.MAX_MESSAGE_BYTES));
-        integer(frame, "protocol_version", Protocol.VERSION, Protocol.VERSION);
+        integer(frame, "protocol_version", 1, 9999);
         sbu(frame);
         if (!string(frame, "node_id").equals(expectedNodeId) || !string(frame, "boot_id").equals(expectedBootId)) throw invalid();
         try {

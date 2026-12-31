@@ -16,6 +16,15 @@ public interface BridgeClient extends AutoCloseable {
     static ClientOptions.Builder builder() { return ClientOptions.builder(); }
     IdentityMode identityMode();
     Duration requestTimeout();
+    default String nodeId() { return ""; }
+    default String networkId() { return ""; }
+    default String serverId() { return ""; }
+    default String apiVersion() { return Protocol.API_VERSION; }
+    default CompatibilityInfo compatibility() { return status().compatibility(); }
+    default boolean isReady() { return status().state() == ConnectionState.READY; }
+    default boolean supportsServerFeature(String feature) {
+        return feature != null && compatibility().serverFeatures().contains(feature);
+    }
     /** Name-only identities are available on offline networks. UUID is required otherwise. */
     default BridgePlayer player(String name) { return player(new Player(name, "", identityMode())); }
     default BridgePlayer player(String name, UUID uuid) {
@@ -34,10 +43,11 @@ public interface BridgeClient extends AutoCloseable {
     CompletableFuture<LoginDecision> authorize(Player player, Duration timeout);
     default CompletableFuture<BindingStatus> binding(String playerName) { return binding(playerName, requestTimeout()); }
     CompletableFuture<BindingStatus> binding(String playerName, Duration timeout);
-    /** Generic Core request. Current Core only supports login.authorize and binding.get. */
+    /** Generic Core request (e.g. login.authorize, binding.get, or future Core extensions). */
     CompletableFuture<JsonData> request(String type, JsonData payload, Duration timeout);
     default CompletableFuture<JsonData> request(String type, JsonData payload) { return request(type, payload, requestTimeout()); }
     default CompletableFuture<EventReceipt> chat(Player player, String text) { return chat(new ChatMessage(player, text)); }
+    default CompletableFuture<EventReceipt> chat(Player player, String text, String originId) { return chat(new ChatMessage(player, text, originId)); }
     CompletableFuture<EventReceipt> chat(ChatMessage message);
     CompletableFuture<EventReceipt> joined(Player player);
     CompletableFuture<EventReceipt> left(Player player);

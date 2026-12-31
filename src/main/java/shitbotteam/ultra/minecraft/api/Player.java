@@ -35,4 +35,8 @@ public final class Player {
         return name.equals(p.name) && uuid.equals(p.uuid) && identityMode == p.identityMode;
     }
     @Override public int hashCode() { return Objects.hash(name, uuid, identityMode); }
+    @Override public String toString() {
+        return "Player[name=" + name + ", mode=" + identityMode.wire()
+                + (uuid.isEmpty() ? "" : ", uuid=" + uuid) + "]";
+    }
 }

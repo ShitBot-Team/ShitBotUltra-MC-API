@@ -1,18 +1,73 @@
 package shitbotteam.ultra.minecraft.api;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Properties;
+import java.util.Set;
 import java.util.regex.Pattern;
 
-/** Shared Bridge v1 limits; no platform or JSON-library types are exposed. */
+/** Shared Bridge v1 limits and version metadata; no platform or JSON-library types are exposed. */
 public final class Protocol {
     public static final int VERSION = 1;
+    public static final int MIN_SUPPORTED_VERSION = 1;
+    public static final int MAX_SUPPORTED_VERSION = 1;
+    public static final int[] SUPPORTED_VERSIONS = new int[]{1};
+    public static final String API_VERSION = loadApiVersion();
     public static final String SBU_TAG = "sbu-bridge-v1";
     public static final String CLIENT_HEADER_VALUE = "sbu-mc-api";
     public static final long MAX_SEQUENCE = 9007199254740991L;
     public static final int MAX_MESSAGE_BYTES = 3 * 1024 * 1024;
     public static final int MAX_JSON_BYTES = 2 * 1024 * 1024;
+    public static final Set<String> FEATURES = Collections.unmodifiableSet(new LinkedHashSet<String>(Arrays.asList(
+            "compat.v1",
+            "telemetry.push",
+            "password.bridge",
+            "permission.check",
+            "placeholder.resolve")));
+    private static final String DEFAULT_API_VERSION = "0.2.0-SNAPSHOT";
     private static final Pattern SBU_TAG_PATTERN = Pattern.compile("\\Asbu([-/][a-zA-Z0-9_.-]{1,32})?\\z");
     private Protocol() { }
+
+    private static String loadApiVersion() {
+        try (InputStream in = Protocol.class.getResourceAsStream("mc-api.properties")) {
+            if (in == null) return DEFAULT_API_VERSION;
+            Properties props = new Properties();
+            props.load(in);
+            String value = props.getProperty("version", "").trim();
+            if (value.isEmpty() || value.startsWith("${") || value.length() > 64) {
+                return DEFAULT_API_VERSION;
+            }
+            return id(value, "MC API version");
+        } catch (IOException | IllegalArgumentException ignored) {
+            return DEFAULT_API_VERSION;
+        }
+    }
+
+    public static boolean isSupportedProtocolVersion(int version) {
+        return version >= MIN_SUPPORTED_VERSION && version <= MAX_SUPPORTED_VERSION;
+    }
+
+    public static String safeHttpsUrl(String raw) {
+        if (raw == null || raw.isEmpty() || raw.length() > 512) return "";
+        for (int i = 0; i < raw.length(); i++) {
+            if (Character.isISOControl(raw.charAt(i))) return "";
+        }
+        try {
+            URI uri = URI.create(raw.trim());
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getHost().isEmpty()
+                    || uri.getRawUserInfo() != null) {
+                return "";
+            }
+            return uri.toASCIIString();
+        } catch (IllegalArgumentException ignored) {
+            return "";
+        }
+    }
 
     public static boolean isValidSbuTag(String value) {
         return value != null && value.length() >= 3 && value.length() <= 40 && SBU_TAG_PATTERN.matcher(value).matches();

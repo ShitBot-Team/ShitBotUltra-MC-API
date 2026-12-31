@@ -9,7 +9,6 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import okhttp3.WebSocket;
 import shitbotteam.ultra.minecraft.api.*;
 
 /** Managed Bridge v1 client. All connection/protocol state is confined to one bounded event loop. */
@@ -33,14 +32,18 @@ public final class ManagedBridgeClient implements BridgeClient {
     private final CopyOnWriteArrayList<Consumer<ConnectionStatus>> listeners = new CopyOnWriteArrayList<Consumer<ConnectionStatus>>();
     private final CompletableFuture<ConnectionStatus> ready = new CompletableFuture<ConnectionStatus>();
     private final CompletableFuture<Void> closed = new CompletableFuture<Void>();
-    private volatile ConnectionStatus status = new ConnectionStatus(ConnectionState.NEW, "", 0, null, "");
+    private volatile ConnectionStatus status = new ConnectionStatus(ConnectionState.NEW, "", 0, null, "", "", CompatibilityInfo.unknown(Protocol.API_VERSION));
     private volatile Attempt current;
     private SocketTransport transport;
     private ActionDispatcher actions;
     private long nextEpoch, sequence, lastAck, highestEventSequence;
     private int reconnectAttempt;
+    private int negotiatedProtocolVersion = Protocol.VERSION;
+    private int effectiveMaxMessageBytes = Protocol.MAX_MESSAGE_BYTES;
+    private CompatibilityInfo currentCompatibility = CompatibilityInfo.unknown(Protocol.API_VERSION);
     private boolean failed;
     private String failureCode = "";
+    private String failureMessage = "";
     private ScheduledFuture<?> reconnect;
     private final Map<String, Call> calls = new LinkedHashMap<String, Call>();
     private final NavigableMap<Long, Event> sent = new TreeMap<Long, Event>();
@@ -51,13 +54,14 @@ public final class ManagedBridgeClient implements BridgeClient {
 
     private static final class Loss {
         final String code;
+        final String message;
         final boolean permanent;
-        Loss(String code, boolean permanent) { this.code = code; this.permanent = permanent; }
+        Loss(String code, String message, boolean permanent) { this.code = code; this.message = message; this.permanent = permanent; }
     }
     private static final class Attempt {
         final long epoch;
         final AtomicReference<Loss> loss = new AtomicReference<Loss>();
-        volatile WebSocket socket;
+        volatile SocketTransport.BridgeSocket socket;
         long incoming;
         boolean snapshotSubmitted;
         ScheduledFuture<?> timer;
@@ -101,6 +105,9 @@ public final class ManagedBridgeClient implements BridgeClient {
 
     @Override public IdentityMode identityMode() { return options.identityMode; }
     @Override public Duration requestTimeout() { return options.requestTimeout; }
+    @Override public String nodeId() { return options.nodeId; }
+    @Override public String networkId() { return options.networkId; }
+    @Override public String serverId() { return options.serverId; }
     @Override public CompletableFuture<ConnectionStatus> start() {
         if (started.compareAndSet(false, true)) loop.start();
         return ready;
@@ -141,7 +148,7 @@ public final class ManagedBridgeClient implements BridgeClient {
                 Attempt a = current;
                 if (a != null) {
                     Loss loss = a.loss.getAndSet(null);
-                    if (loss != null) disconnect(a, loss.code, loss.permanent);
+                    if (loss != null) disconnect(a, loss.code, loss.message, loss.permanent);
                 }
                 if (stopping.get()) break;
                 Runnable task = tasks.poll();
@@ -149,15 +156,15 @@ public final class ManagedBridgeClient implements BridgeClient {
                     try { task.run(); }
                     catch (RuntimeException invalid) {
                         Attempt active = current;
-                        if (active != null) disconnect(active, "INVALID_RESPONSE", true);
-                        else fail("INTERNAL_ERROR");
+                        if (active != null) disconnect(active, "INVALID_RESPONSE", "Received invalid Bridge frame or payload", true);
+                        else fail("INTERNAL_ERROR", "Internal client error");
                     }
                 }
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } catch (Throwable fatal) {
-            failed = true; failureCode = "INTERNAL_ERROR";
+            failed = true; failureCode = "INTERNAL_ERROR"; failureMessage = "Internal client error";
         } finally {
             synchronized (admission) { stopping.set(true); }
             Attempt a = current; current = null;
@@ -174,9 +181,13 @@ public final class ManagedBridgeClient implements BridgeClient {
                 try { task.run(); } catch (RuntimeException ignored) { }
             }
             failOutstanding("CLIENT_CLOSED");
-            change(failed ? ConnectionState.FAILED : ConnectionState.CLOSED, "", null, failed ? failureCode : "");
+            String termCode = failed ? failureCode : "";
+            String termMessage = failed ? failureMessage : "";
+            change(failed ? ConnectionState.FAILED : ConnectionState.CLOSED, "", null, termCode, termMessage, currentCompatibility);
             final boolean completeReady = readyScheduled.compareAndSet(false, true);
-            final BridgeException terminalError = error(failed ? failureCode : "CLIENT_CLOSED");
+            final BridgeException terminalError = failed
+                    ? error(failureCode, failureMessage)
+                    : error("CLIENT_CLOSED");
             listeners.clear();
             diagnostics.shutdownNow();
             notifyTask(() -> {
@@ -195,86 +206,125 @@ public final class ManagedBridgeClient implements BridgeClient {
             if (stopping.get()) return false;
             if (!tasks.offer(task)) {
                 Attempt a = current;
-                if (a != null) lost(a, "BUSY", false);
+                if (a != null) lost(a, "BUSY", "Client protocol task queue is full", false);
                 return false;
             }
             wake.release(); return true;
         }
     }
+    private void lost(Attempt a, String code, String message, boolean permanent) {
+        if (a == current && !stopping.get()) {
+            a.loss.compareAndSet(null, new Loss(code, message, permanent));
+            if (a.socket != null) a.socket.cancel();
+            wake.release();
+        }
+    }
     private void lost(Attempt a, String code, boolean permanent) {
-        if (a != current || stopping.get()) return;
-        a.loss.compareAndSet(null, new Loss(code, permanent));
-        if (a.socket != null) a.socket.cancel();
-        wake.release();
+        lost(a, code, "", permanent);
     }
     private void connect() {
         if (stopping.get()) return;
         Attempt a = new Attempt(++nextEpoch); current = a;
-        change(ConnectionState.CONNECTING, "", null, "");
-        a.timer = timers.schedule(() -> lost(a, "DEADLINE_EXCEEDED", false), 10, TimeUnit.SECONDS);
+        negotiatedProtocolVersion = Protocol.VERSION;
+        effectiveMaxMessageBytes = Protocol.MAX_MESSAGE_BYTES;
+        currentCompatibility = CompatibilityInfo.unknown(Protocol.API_VERSION);
+        change(ConnectionState.CONNECTING, "", null, "", "", currentCompatibility);
+        a.timer = timers.schedule(() -> lost(a, "DEADLINE_EXCEEDED", "Connection handshake timed out", false), 10, TimeUnit.SECONDS);
         try {
             a.socket = transport.connect(options, new SocketTransport.Listener() {
-                @Override public void opened(WebSocket socket) {
+                @Override public void opened(SocketTransport.BridgeSocket socket) {
                     a.socket = socket;
                     if (!post(() -> ManagedBridgeClient.this.opened(a))) socket.cancel();
                 }
                 @Override public void text(String message) {
                     int size = message.getBytes(StandardCharsets.UTF_8).length;
-                    if (receivedBytes.addAndGet(size) > MAX_BUFFER_BYTES) { receivedBytes.addAndGet(-size); ManagedBridgeClient.this.lost(a, "BUSY", false); return; }
+                    if (receivedBytes.addAndGet(size) > MAX_BUFFER_BYTES) { receivedBytes.addAndGet(-size); ManagedBridgeClient.this.lost(a, "BUSY", "Inbound receive buffer is full", false); return; }
                     if (!post(() -> {
                         try { if (!stopping.get() && a == current) receive(a, message); }
                         finally { receivedBytes.addAndGet(-size); }
                     })) receivedBytes.addAndGet(-size);
                 }
-                @Override public void lost(String code, boolean permanent) { ManagedBridgeClient.this.lost(a, code, permanent); }
+                @Override public void lost(String code, String message, boolean permanent) { ManagedBridgeClient.this.lost(a, code, message, permanent); }
             });
-        } catch (RuntimeException invalidCredential) { disconnect(a, "INVALID_CREDENTIAL_OR_OPTIONS", true); }
+        } catch (RuntimeException invalidCredential) { disconnect(a, "INVALID_CREDENTIAL_OR_OPTIONS", "Node credential or client options are invalid", true); }
     }
     private void opened(Attempt a) {
         if (stopping.get() || a != current) { if (a.socket != null) a.socket.cancel(); return; }
-        change(ConnectionState.HANDSHAKING, "", null, "");
-        JsonObject hello = new JsonObject();
-        hello.addProperty("protocol_version", Protocol.VERSION); hello.addProperty("adapter_version", options.adapterVersion);
-        hello.addProperty("node_id", options.nodeId); hello.addProperty("network_id", options.networkId); hello.addProperty("server_id", options.serverId);
-        hello.addProperty("platform", options.platform); hello.addProperty("minecraft_version", options.minecraftVersion); hello.addProperty("boot_id", bootId);
-        JsonArray capabilities = new JsonArray();
-        for (String capability : options.actions.keySet()) capabilities.add(capability);
-        hello.add("capabilities", capabilities);
-        send(a, Wire.envelope(options, bootId, 0, "control", "hello", "", hello));
+        change(ConnectionState.HANDSHAKING, "", null, "", "", currentCompatibility);
+        JsonObject hello = ProtocolNegotiator.buildHello(options, bootId);
+        send(a, Wire.envelope(Protocol.VERSION, options, bootId, 0, "control", "hello", "", hello));
     }
     private void receive(Attempt a, String source) {
-        JsonObject frame = Wire.decodeEnvelope(source, options.nodeId, bootId);
+        if (status.state() == ConnectionState.HANDSHAKING) {
+            JsonObject frame = Wire.decodeHandshakeEnvelope(source, options.nodeId, bootId);
+            long seq = Wire.integer(frame, "sequence", 1, Protocol.MAX_SEQUENCE);
+            if (seq <= a.incoming) throw Wire.invalid();
+            a.incoming = seq;
+            String kind = Wire.string(frame, "kind"), type = Wire.string(frame, "type");
+            if (kind.equals("control") && type.equals("handshake.rejected")) {
+                ProtocolNegotiator.RejectedHandshake rejected = ProtocolNegotiator.parseHandshakeRejected(frame, options.adapterVersion);
+                currentCompatibility = rejected.compatibility;
+                disconnect(a, rejected.code, rejected.message, true);
+                return;
+            }
+            int frameVersion = (int) Wire.integer(frame, "protocol_version", 1, 9999);
+            if (!ProtocolNegotiator.supports(frameVersion)) {
+                CompatibilityInfo incompat = ProtocolNegotiator.incompatibleProtocolVersion(frameVersion, options.adapterVersion);
+                currentCompatibility = incompat;
+                disconnect(a, "INCOMPATIBLE_VERSION", incompat.message(), true);
+                return;
+            }
+            if (!kind.equals("control") || !type.equals("welcome")) throw Wire.invalid();
+            welcome(a, frameVersion, Wire.object(frame.get("payload")));
+            return;
+        }
+        JsonObject frame = Wire.decodeEnvelope(source, options.nodeId, bootId, negotiatedProtocolVersion);
         long seq = Wire.integer(frame, "sequence", 1, Protocol.MAX_SEQUENCE);
         if (seq <= a.incoming) throw Wire.invalid();
         a.incoming = seq;
         String kind = Wire.string(frame, "kind"), type = Wire.string(frame, "type");
-        if (status.state() == ConnectionState.HANDSHAKING) {
-            if (!kind.equals("control") || !type.equals("welcome")) throw Wire.invalid();
-            welcome(a, Wire.object(frame.get("payload"))); return;
-        }
         if (kind.equals("control")) {
             if (type.equals("ack")) acknowledge(a, Wire.object(frame.get("payload")));
-            else if (type.equals("snapshot.required")) disconnect(a, "SNAPSHOT_REQUIRED", false);
-            else if (type.equals("event.rejected")) disconnect(a, "EVENT_REJECTED", true);
-            else throw Wire.invalid();
+            else if (type.equals("snapshot.required")) disconnect(a, "SNAPSHOT_REQUIRED", "Core requested a fresh online player snapshot", false);
+            else if (type.equals("event.rejected")) {
+                JsonObject rej = Wire.optionalObject(frame, "payload");
+                String code = rej != null ? Wire.optionalLenientString(rej, "code") : "";
+                String msg = code.isEmpty() ? "Event rejected by Core" : "Event rejected by Core: " + ProtocolNegotiator.cleanMessage(code, "REJECTED");
+                disconnect(a, "EVENT_REJECTED", msg, true);
+            } else if (type.equals("compat.status")) {
+                JsonObject payload = Wire.optionalObject(frame, "payload");
+                if (payload != null) {
+                    currentCompatibility = ProtocolNegotiator.parseCompatStatus(payload, negotiatedProtocolVersion, options.adapterVersion);
+                    ConnectionStatus cur = status;
+                    change(cur.state(), cur.sessionId(), cur.retryAt(), cur.errorCode(), cur.errorMessage(), currentCompatibility);
+                }
+            } else throw Wire.invalid();
         } else if (kind.equals("response")) response(frame);
         else if (kind.equals("request")) actions.receive(a.epoch, frame);
-        else throw Wire.invalid();
+        else if (kind.equals("event")) {
+            // Forward-compatibility: ignore unknown informational server events without dropping the session.
+        } else throw Wire.invalid();
     }
-    private void welcome(Attempt a, JsonObject value) {
-        Wire.integer(value, "protocol_version", 1, 1);
-        Wire.integer(value, "heartbeat_seconds", 20, 20);
-        Wire.integer(value, "max_message_bytes", Protocol.MAX_MESSAGE_BYTES, Protocol.MAX_MESSAGE_BYTES);
-        Wire.instant(value, "server_time");
-        String sessionId = Protocol.id(Wire.string(value, "session_id"), "session ID");
-        sequence = Math.max(sequence, Wire.integer(value, "resume_sequence", 0, Protocol.MAX_SEQUENCE));
-        if (sequence >= Protocol.MAX_SEQUENCE) { disconnect(a, "SESSION_EXPIRED", true); return; }
+    private void welcome(Attempt a, int protocolVersion, JsonObject value) {
+        ProtocolNegotiator.NegotiatedWelcome w = ProtocolNegotiator.parseWelcome(protocolVersion, value, options);
+        negotiatedProtocolVersion = w.protocolVersion;
+        effectiveMaxMessageBytes = w.maxMessageBytes;
+        currentCompatibility = w.compatibility;
+        if (currentCompatibility.status() == CompatibilityInfo.Status.INCOMPATIBLE) {
+            String msg = currentCompatibility.message().isEmpty()
+                    ? "Core reported this client version is incompatible; please update ShitBotUltra-MC-API and your plugin."
+                    : currentCompatibility.message();
+            disconnect(a, "INCOMPATIBLE_VERSION", msg, true);
+            return;
+        }
+        sequence = Math.max(sequence, w.resumeSequence);
+        if (sequence >= Protocol.MAX_SEQUENCE) { disconnect(a, "SESSION_EXPIRED", "Sequence space exhausted", true); return; }
         lastAck = 0; highestEventSequence = 0;
         if (a.timer != null) a.timer.cancel(false);
-        if (!Wire.bool(value, "snapshot_required")) { becameReady(sessionId); return; }
-        if (options.snapshots == null) { disconnect(a, "SNAPSHOT_PROVIDER_REQUIRED", true); return; }
-        change(ConnectionState.SYNCHRONIZING, sessionId, null, "");
-        a.timer = timers.schedule(() -> lost(a, "SNAPSHOT_TIMEOUT", false), 15, TimeUnit.SECONDS);
+        if (!w.snapshotRequired) { becameReady(w.sessionId); return; }
+        if (options.snapshots == null) { disconnect(a, "SNAPSHOT_PROVIDER_REQUIRED", "Session authority node requires a SnapshotProvider", true); return; }
+        change(ConnectionState.SYNCHRONIZING, w.sessionId, null, "", "", currentCompatibility);
+        a.timer = timers.schedule(() -> lost(a, "SNAPSHOT_TIMEOUT", "Online snapshot handoff timed out", false), 15, TimeUnit.SECONDS);
         AtomicBoolean completed = new AtomicBoolean();
         SnapshotSink sink = new SnapshotSink() {
             @Override public boolean isCancelled() { return stopping.get() || current != a || completed.get(); }
@@ -283,17 +333,17 @@ public final class ManagedBridgeClient implements BridgeClient {
                 try {
                     for (Player p : players) checkPlayer(p);
                     JsonElement data = Wire.object(Payloads.players(players));
-                    if (!post(() -> submitSnapshot(a, data))) lost(a, "BUSY", false);
-                } catch (RuntimeException invalid) { lost(a, "INVALID_SNAPSHOT", true); }
+                    if (!post(() -> submitSnapshot(a, data))) lost(a, "BUSY", "Protocol task queue is full", false);
+                } catch (RuntimeException invalid) { lost(a, "INVALID_SNAPSHOT", "Submitted online player snapshot is invalid", true); }
             }
-            @Override public void fail() { if (completed.compareAndSet(false, true)) lost(a, "SNAPSHOT_FAILED", false); }
+            @Override public void fail() { if (completed.compareAndSet(false, true)) lost(a, "SNAPSHOT_FAILED", "Platform snapshot capture failed", false); }
         };
         try {
             snapshots.execute(() -> {
                 if (sink.isCancelled()) return;
                 try { options.snapshots.capture(sink); } catch (Throwable failure) { sink.fail(); }
             });
-        } catch (RejectedExecutionException busy) { lost(a, "BUSY", false); }
+        } catch (RejectedExecutionException busy) { lost(a, "BUSY", "Snapshot executor is busy", false); }
     }
 
     private void submitSnapshot(Attempt a, JsonElement payload) {
@@ -334,7 +384,7 @@ public final class ManagedBridgeClient implements BridgeClient {
     }
     private void becameReady(String sessionId) {
         reconnectAttempt = 0;
-        change(ConnectionState.READY, sessionId, null, "");
+        change(ConnectionState.READY, sessionId, null, "", "", currentCompatibility);
         ConnectionStatus initial = status;
         if (readyScheduled.compareAndSet(false, true)) notifyTask(() -> ready.complete(initial));
     }
@@ -468,60 +518,69 @@ public final class ManagedBridgeClient implements BridgeClient {
     }
 
     private JsonObject nextFrame(String kind, String type, String requestId, JsonElement payload) {
-        if (sequence >= Protocol.MAX_SEQUENCE) { fail("SESSION_EXPIRED"); throw error("SESSION_EXPIRED"); }
-        return Wire.envelope(options, bootId, ++sequence, kind, type, requestId, payload);
+        if (sequence >= Protocol.MAX_SEQUENCE) { fail("SESSION_EXPIRED", "Sequence space exhausted"); throw error("SESSION_EXPIRED"); }
+        return Wire.envelope(negotiatedProtocolVersion, options, bootId, ++sequence, kind, type, requestId, payload);
     }
     static String encodeFrame(JsonObject frame) {
+        return encodeFrame(frame, Protocol.MAX_MESSAGE_BYTES);
+    }
+    static String encodeFrame(JsonObject frame, int maxBytes) {
         String text = frame.toString();
-        return text.getBytes(StandardCharsets.UTF_8).length > Protocol.MAX_MESSAGE_BYTES ? null : text;
+        return text.getBytes(StandardCharsets.UTF_8).length > maxBytes ? null : text;
     }
     private boolean send(Attempt a, JsonObject frame) {
-        String encoded = encodeFrame(frame);
-        if (encoded == null) { lost(a, "INVALID_INPUT", true); return false; }
+        String encoded = encodeFrame(frame, effectiveMaxMessageBytes);
+        if (encoded == null) { lost(a, "INVALID_INPUT", "Outbound Bridge frame exceeds negotiated size limit", true); return false; }
         return sendEncoded(a, encoded);
     }
     private boolean sendEncoded(Attempt a, String text) {
         if (stopping.get() || a == null || a != current || a.socket == null) return false;
         int bytes = text.getBytes(StandardCharsets.UTF_8).length;
-        if (a.socket.queueSize() + bytes > MAX_TRANSPORT_BYTES || !a.socket.send(text)) { lost(a, "BUSY", false); return false; }
+        if (a.socket.queueSize() + bytes > MAX_TRANSPORT_BYTES || !a.socket.send(text)) { lost(a, "BUSY", "WebSocket outbound queue limit reached", false); return false; }
         return true;
     }
     private void replyAction(long epoch, String type, String id, JsonElement payload, String code, String message) {
         Attempt a = current;
         if (stopping.get() || a == null || a.epoch != epoch) return;
-        if (sequence >= Protocol.MAX_SEQUENCE) { fail("SESSION_EXPIRED"); return; }
+        if (sequence >= Protocol.MAX_SEQUENCE) { fail("SESSION_EXPIRED", "Sequence space exhausted"); return; }
         JsonObject frame = nextFrame("response", type, id, code == null ? payload : null);
         if (code != null) {
             String safeMessage = message != null && !message.isEmpty() ? message : "Game action was not confirmed: " + code;
             JsonObject err = new JsonObject(); err.addProperty("code", code); err.addProperty("message", safeMessage); frame.add("error", err);
         }
-        String encoded = encodeFrame(frame);
+        String encoded = encodeFrame(frame, effectiveMaxMessageBytes);
         if (encoded == null) {
-            if (sequence >= Protocol.MAX_SEQUENCE) { fail("SESSION_EXPIRED"); return; }
+            if (sequence >= Protocol.MAX_SEQUENCE) { fail("SESSION_EXPIRED", "Sequence space exhausted"); return; }
             JsonObject errFrame = nextFrame("response", type, id, null);
             JsonObject err = new JsonObject(); err.addProperty("code", "INVALID_INPUT"); err.addProperty("message", "Game action response exceeds message size limit"); errFrame.add("error", err);
-            encoded = encodeFrame(errFrame);
+            encoded = encodeFrame(errFrame, effectiveMaxMessageBytes);
             if (encoded == null) return;
         }
-        if (!sendEncoded(a, encoded)) disconnect(a, "NODE_OFFLINE", false);
+        if (!sendEncoded(a, encoded)) disconnect(a, "NODE_OFFLINE", "Failed to write action response", false);
     }
     private void disconnect(Attempt a, String code, boolean permanent) {
+        disconnect(a, code, "", permanent);
+    }
+    private void disconnect(Attempt a, String code, String message, boolean permanent) {
         if (a == null || a != current) return;
         current = null;
         if (a.socket != null) a.socket.cancel();
         if (a.timer != null) a.timer.cancel(false);
         if (actions != null) actions.disconnected(a.epoch);
         failOutstanding("RESULT_UNKNOWN");
-        if (permanent) { fail(code); return; }
+        if (permanent) { fail(code, message); return; }
         if (stopping.get()) return;
         reconnectAttempt = Math.min(reconnectAttempt + 1, 20);
         long base = Math.min(30000, 1000L << Math.min(reconnectAttempt - 1, 5));
         long delay = base + ThreadLocalRandom.current().nextLong(Math.max(1, base / 4));
-        change(ConnectionState.BACKOFF, "", Instant.now().plusMillis(delay), code);
+        change(ConnectionState.BACKOFF, "", Instant.now().plusMillis(delay), code, message, currentCompatibility);
         reconnect = timers.schedule(() -> { connectDue.set(true); wake.release(); }, delay, TimeUnit.MILLISECONDS);
     }
     private void fail(String code) {
-        if (!failed) { failed = true; failureCode = code; }
+        fail(code, "");
+    }
+    private void fail(String code, String message) {
+        if (!failed) { failed = true; failureCode = code; failureMessage = message == null ? "" : message; }
         synchronized (admission) { stopping.set(true); }
         wake.release();
     }
@@ -531,8 +590,8 @@ public final class ManagedBridgeClient implements BridgeClient {
         sent.clear(); buffered.clear(); coveredBySnapshot.clear();
         for (Event event : all) finishEvent(event, 0, error(event.sequence == 0 ? "NODE_OFFLINE" : code));
     }
-    private void change(ConnectionState state, String sessionId, Instant retryAt, String code) {
-        ConnectionStatus next = new ConnectionStatus(state, sessionId, reconnectAttempt, retryAt, code); status = next;
+    private void change(ConnectionState state, String sessionId, Instant retryAt, String code, String message, CompatibilityInfo compat) {
+        ConnectionStatus next = new ConnectionStatus(state, sessionId, reconnectAttempt, retryAt, code, message, compat); status = next;
         if (listeners.isEmpty()) return;
         // Diagnostics are best-effort; slow listeners cannot block protocol I/O.
         try { diagnostics.execute(() -> { for (Consumer<ConnectionStatus> listener : listeners) { try { listener.accept(next); } catch (Throwable ignored) { } } }); }
@@ -563,6 +622,9 @@ public final class ManagedBridgeClient implements BridgeClient {
         catch (RejectedExecutionException full) { task.run(); }
     }
     private static BridgeException error(String code) { return new BridgeException(code, "Bridge operation did not complete: " + code); }
+    private static BridgeException error(String code, String message) {
+        return new BridgeException(code, message != null && !message.isEmpty() ? message : "Bridge operation did not complete: " + code);
+    }
     private static long timeoutMillis(Duration timeout) {
         Objects.requireNonNull(timeout, "timeout");
         if (timeout.compareTo(Duration.ofMillis(1)) < 0 || timeout.compareTo(Duration.ofSeconds(30)) > 0) throw new IllegalArgumentException("Timeout must be 1 ms to 30 seconds");

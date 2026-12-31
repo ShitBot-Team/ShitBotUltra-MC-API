@@ -18,4 +18,7 @@ public final class LoginDecision {
     public String reason() { return reason; }
     public String code() { return code; }
     public Instant expiresAt() { return expiresAt; }
+    @Override public String toString() {
+        return "LoginDecision[allowed=" + allowed + ", hasCode=" + !code.isEmpty() + ", expiresAt=" + expiresAt + "]";
+    }
 }

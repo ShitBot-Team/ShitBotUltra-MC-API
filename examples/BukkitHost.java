@@ -77,7 +77,20 @@ public final class BukkitHost extends JavaPlugin implements Listener {
                     return applyAuthMePassword(
                             authPlugin, request.player(), request.newPassword(), false, false);
                 }))
-                .onStatus(state -> getLogger().info("Core: " + state.state() + " " + state.errorCode()))
+                .onStatus(state -> {
+                    if (state.state() == ConnectionState.FAILED && "INCOMPATIBLE_VERSION".equals(state.errorCode())) {
+                        getLogger().severe("Core 与当前插件版本不兼容，请更新：" + state.errorMessage()
+                                + (state.compatibility().updateUrl().isEmpty() ? "" : " " + state.compatibility().updateUrl()));
+                        return;
+                    }
+                    if (state.state() == ConnectionState.READY && state.compatibility().needsUpdate()) {
+                        getLogger().warning("检测到 MC API 可更新：" + state.compatibility().message()
+                                + (state.compatibility().updateUrl().isEmpty() ? "" : " " + state.compatibility().updateUrl()));
+                        return;
+                    }
+                    getLogger().info("Core: " + state.state() + " " + state.errorCode()
+                            + (state.errorMessage().isEmpty() ? "" : " (" + state.errorMessage() + ")"));
+                })
                 .connect();
         Bukkit.getPluginManager().registerEvents(this, this);
         observe(bridge.start().thenCompose(ready -> bridge.serverReady()));

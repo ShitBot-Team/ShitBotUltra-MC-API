@@ -38,6 +38,6 @@ bridge.player("Steve").left();          // 上报离开
 
 完整 Bukkit 内嵌示例见 [examples/BukkitHost.java](examples/BukkitHost.java)；打包与线程要求见 [接入说明](docs/integration.md)，协议行为见[客户端语义](docs/client-semantics.md)。
 
-协议唯一来源是 Core；已删除 Java 不使用的 Go / JSON 副本，固定提交和摘要见 [Core 来源](docs/core-compatibility.md)。连接握手携带 `X-SBU-Client: sbu-mc-api` 与 `X-SBU-Node-ID`，每条信封强制校验 `sbu` 标识。当前完整支持 Bridge v1 登录授权、绑定查询、聊天、玩家 / 背包 / 遥测 / 就绪上报及全部游戏动作（广播、踢出、控制台命令、背包读取、TPS 采样、密码重置 / 修改、权限检查、占位符解析）。社交消息直接发送、图片渲染、绑定写入需先由 Core 开放 Bridge 接口。
+协议唯一来源是 Core；已删除 Java 不使用的 Go / JSON 副本，固定提交和摘要见 [Core 来源](docs/core-compatibility.md)。连接握手携带 `X-SBU-Client: sbu-mc-api`、`X-SBU-Node-ID` 与 `X-SBU-MC-API-Version`，`hello` 上报 `mc_api_version`、支持的协议范围与特性集合，每条信封强制校验 `sbu` 标识；Core 会展示连接版本并判定最新 / 兼容 / 可更新 / 不适配（破坏性更新时通过 `handshake.rejected` 或 HTTP 426 阻止盲目重连并提示更新）。当前完整支持 Bridge v1 登录授权、绑定查询、聊天、玩家 / 背包 / 遥测 / 就绪上报及全部游戏动作（广播、踢出、控制台命令、背包读取、TPS 采样、密码重置 / 修改、权限检查、占位符解析）。社交消息直接发送、图片渲染、绑定写入需先由 Core 开放 Bridge 接口。
 
 本库已通过 Java 8（`--release 8`）编译、打包与 JUnit 5 单元测试及本地回环 WebSocket 协议集成测试验证（未在外部 Bukkit / Folia / Velocity 服务端集群运行负载联调）。许可证为 [AGPL-3.0-only](LICENSE)，依赖声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

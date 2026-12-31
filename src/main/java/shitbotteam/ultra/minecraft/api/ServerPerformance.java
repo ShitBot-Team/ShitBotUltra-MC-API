@@ -39,6 +39,13 @@ public final class ServerPerformance {
         public Builder cpuPercent(Double value) { cpuPercent = value; return this; }
         public Builder systemUsedMemoryBytes(long value) { systemUsedMemoryBytes = value; return this; }
         public Builder systemTotalMemoryBytes(long value) { systemTotalMemoryBytes = value; return this; }
+        /** Populates usedMemoryBytes and maxMemoryBytes from the current JVM heap. */
+        public Builder currentJvmMemory() {
+            Runtime rt = Runtime.getRuntime();
+            usedMemoryBytes = Math.max(0L, rt.totalMemory() - rt.freeMemory());
+            maxMemoryBytes = Math.max(0L, rt.maxMemory());
+            return this;
+        }
 
         public ServerPerformance build() {
             return new ServerPerformance(measuredAt == null ? Instant.now() : measuredAt, tps,
@@ -90,4 +97,13 @@ public final class ServerPerformance {
     public Double cpuPercent() { return cpuPercent; }
     public long systemUsedMemoryBytes() { return systemUsedMemoryBytes; }
     public long systemTotalMemoryBytes() { return systemTotalMemoryBytes; }
+
+    @Override
+    public String toString() {
+        return "ServerPerformance[tps=" + tps
+                + ", mspt=" + mspt
+                + ", onlinePlayers=" + onlinePlayers + "/" + maxPlayers
+                + ", usedMemoryBytes=" + usedMemoryBytes + "/" + maxMemoryBytes
+                + ", cpuPercent=" + cpuPercent + "]";
+    }
 }

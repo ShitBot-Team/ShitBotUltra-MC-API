@@ -10,4 +10,5 @@ public final class BridgeException extends RuntimeException {
     }
     public String code() { return code; }
     public boolean resultUnknown() { return "RESULT_UNKNOWN".equals(code); }
+    public boolean incompatibleVersion() { return "INCOMPATIBLE_VERSION".equals(code) || "UPDATE_REQUIRED".equals(code); }
 }

@@ -12,4 +12,7 @@ public final class BindingStatus {
     public Player player() { return player; }
     public boolean whitelisted() { return whitelisted; }
     public boolean bound() { return bound; }
+    @Override public String toString() {
+        return "BindingStatus[player=" + player.name() + ", whitelisted=" + whitelisted + ", bound=" + bound + "]";
+    }
 }

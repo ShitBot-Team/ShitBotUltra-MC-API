@@ -709,4 +709,203 @@ final class ManagedBridgeClientIntegrationTest {
             }
         }
     }
+
+    @Test
+    void handlesHttp426AsPermanentIncompatibleVersionFailure() throws Exception {
+        try (TestBridgeServer server = new TestBridgeServer()) {
+            server.httpStatusFn = req -> {
+                assertEquals(Protocol.API_VERSION, req.headers.get("x-sbu-mc-api-version"));
+                return 426;
+            };
+            BridgeClient client = ClientOptions.builder()
+                    .endpoint(server.endpoint())
+                    .node("node-426").network("main").server("srv")
+                    .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                    .connect();
+            try {
+                ExecutionException ex = assertThrows(ExecutionException.class, () -> client.start().get(5, TimeUnit.SECONDS));
+                BridgeException be = assertInstanceOf(BridgeException.class, ex.getCause());
+                assertEquals("INCOMPATIBLE_VERSION", be.code());
+                assertTrue(be.incompatibleVersion());
+                client.whenClosed().get(5, TimeUnit.SECONDS);
+                assertEquals(ConnectionState.FAILED, client.status().state());
+                assertTrue(client.status().errorMessage().contains("426"));
+            } finally {
+                client.close();
+            }
+        }
+    }
+
+    @Test
+    void handlesHandshakeRejectedAndLiveCompatStatusAndUnknownServerEvents() throws Exception {
+        // 1. Breaking Core update sends handshake.rejected with protocol_version=2.
+        try (TestBridgeServer server = new TestBridgeServer()) {
+            AtomicInteger attempts = new AtomicInteger();
+            server.onFrame = (session, frame) -> {
+                if ("hello".equals(frame.get("type").getAsString())) {
+                    attempts.incrementAndGet();
+                    JsonObject hello = frame.getAsJsonObject("payload");
+                    assertEquals(Protocol.API_VERSION, hello.get("mc_api_version").getAsString());
+                    assertEquals(Protocol.MIN_SUPPORTED_VERSION, hello.get("min_protocol_version").getAsInt());
+                    assertTrue(hello.getAsJsonArray("features").size() >= 1);
+
+                    JsonObject rej = new JsonObject();
+                    rej.addProperty("protocol_version", 2);
+                    rej.addProperty("sbu", Protocol.SBU_TAG);
+                    rej.addProperty("kind", "control");
+                    rej.addProperty("type", "handshake.rejected");
+                    rej.addProperty("message_id", java.util.UUID.randomUUID().toString());
+                    rej.addProperty("node_id", frame.get("node_id").getAsString());
+                    rej.addProperty("boot_id", frame.get("boot_id").getAsString());
+                    rej.addProperty("sequence", session.nextSequence());
+                    rej.addProperty("occurred_at", Instant.now().toString());
+                    JsonObject payload = new JsonObject();
+                    payload.addProperty("code", "INCOMPATIBLE_VERSION");
+                    payload.addProperty("message", "Core v2 requires MC API 1.0.0+");
+                    payload.addProperty("core_protocol_version", 2);
+                    payload.addProperty("min_protocol_version", 2);
+                    payload.addProperty("max_protocol_version", 2);
+                    JsonObject compat = new JsonObject();
+                    compat.addProperty("status", "incompatible");
+                    compat.addProperty("core_version", "2.0.0");
+                    compat.addProperty("core_protocol_version", 2);
+                    compat.addProperty("min_protocol_version", 2);
+                    compat.addProperty("max_protocol_version", 2);
+                    compat.addProperty("min_mc_api_version", "1.0.0");
+                    compat.addProperty("update_required", true);
+                    compat.addProperty("message", "Core v2 requires MC API 1.0.0+");
+                    compat.addProperty("update_url", "https://github.com/ShitBot-Team/ShitBotUltra-MC-API/releases");
+                    payload.add("compatibility", compat);
+                    rej.add("payload", payload);
+                    try {
+                        session.sendText(rej.toString());
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+            };
+
+            BridgeClient client = ClientOptions.builder()
+                    .endpoint(server.endpoint())
+                    .node("node-rej").network("main").server("srv")
+                    .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                    .adapterVersion("1.0.0")
+                    .connect();
+            try {
+                ExecutionException ex = assertThrows(ExecutionException.class, () -> client.start().get(5, TimeUnit.SECONDS));
+                BridgeException be = assertInstanceOf(BridgeException.class, ex.getCause());
+                assertEquals("INCOMPATIBLE_VERSION", be.code());
+                assertTrue(be.incompatibleVersion());
+                assertTrue(be.getMessage().contains("1.0.0+"));
+                client.whenClosed().get(5, TimeUnit.SECONDS);
+                assertEquals(ConnectionState.FAILED, client.status().state());
+                assertEquals(CompatibilityInfo.Status.INCOMPATIBLE, client.compatibility().status());
+                assertTrue(client.compatibility().updateRequired());
+                assertEquals("2.0.0", client.compatibility().coreVersion());
+                assertEquals("https://github.com/ShitBot-Team/ShitBotUltra-MC-API/releases", client.compatibility().updateUrl());
+                assertEquals(1, attempts.get());
+            } finally {
+                client.close();
+            }
+        }
+
+        // 2. Compatible Core sends welcome with features + OUTDATED, live compat.status, and unknown future event.
+        try (TestBridgeServer server = new TestBridgeServer()) {
+            AtomicReference<TestBridgeServer.Session> active = new AtomicReference<TestBridgeServer.Session>();
+            server.onFrame = (session, frame) -> {
+                active.set(session);
+                if ("hello".equals(frame.get("type").getAsString())) {
+                    JsonObject welcome = new JsonObject();
+                    welcome.addProperty("protocol_version", 1);
+                    welcome.addProperty("core_version", "1.3.0");
+                    welcome.addProperty("min_protocol_version", 1);
+                    welcome.addProperty("max_protocol_version", 1);
+                    welcome.addProperty("session_id", "sess-compat");
+                    welcome.addProperty("server_time", Instant.now().toString());
+                    welcome.addProperty("heartbeat_seconds", 25);
+                    welcome.addProperty("max_message_bytes", 1024 * 1024);
+                    welcome.addProperty("resume_sequence", 0);
+                    welcome.addProperty("snapshot_required", false);
+                    JsonObject compat = new JsonObject();
+                    compat.addProperty("status", "outdated");
+                    compat.addProperty("core_version", "1.3.0");
+                    compat.addProperty("core_protocol_version", 1);
+                    compat.addProperty("min_protocol_version", 1);
+                    compat.addProperty("max_protocol_version", 1);
+                    compat.addProperty("latest_mc_api_version", "0.3.0");
+                    compat.addProperty("update_required", false);
+                    compat.addProperty("update_available", true);
+                    compat.addProperty("message", "Update recommended");
+                    compat.addProperty("update_url", "https://github.com/ShitBot-Team/ShitBotUltra-MC-API/releases");
+                    welcome.add("compatibility", compat);
+                    com.google.gson.JsonArray feats = new com.google.gson.JsonArray();
+                    feats.add("compat.v1");
+                    feats.add("telemetry.push");
+                    welcome.add("features", feats);
+                    try {
+                        session.sendEnvelope("control", "welcome", "", welcome, null);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                } else if ("request".equals(frame.get("kind").getAsString())) {
+                    JsonObject ok = new JsonObject();
+                    ok.addProperty("allowed", true);
+                    try {
+                        session.sendEnvelope("response", frame.get("type").getAsString(), frame.get("request_id").getAsString(), ok, null);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+            };
+
+            CountDownLatch liveCompatUpdated = new CountDownLatch(1);
+            BridgeClient client = ClientOptions.builder()
+                    .endpoint(server.endpoint())
+                    .node("node-compat").network("main").server("survival")
+                    .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                    .onStatus(st -> {
+                        if (st.state() == ConnectionState.READY && st.compatibility().status() == CompatibilityInfo.Status.LATEST) {
+                            liveCompatUpdated.countDown();
+                        }
+                    })
+                    .connect();
+            try {
+                ConnectionStatus ready = client.start().get(5, TimeUnit.SECONDS);
+                assertTrue(ready.isReady());
+                assertTrue(client.isReady());
+                assertEquals("node-compat", client.nodeId());
+                assertEquals("main", client.networkId());
+                assertEquals("survival", client.serverId());
+                assertEquals(Protocol.API_VERSION, client.apiVersion());
+                assertEquals(CompatibilityInfo.Status.OUTDATED, client.compatibility().status());
+                assertTrue(client.supportsServerFeature("telemetry.push"));
+                assertFalse(client.supportsServerFeature("nonexistent.feature"));
+
+                // Unknown future server event is ignored cleanly without disconnecting.
+                active.get().sendEnvelope("event", "future.notice", "", new JsonObject(), null);
+
+                // Live compat.status updates client.compatibility().
+                JsonObject notice = new JsonObject();
+                JsonObject updated = new JsonObject();
+                updated.addProperty("status", "latest");
+                updated.addProperty("core_version", "1.3.0");
+                updated.addProperty("core_protocol_version", 1);
+                updated.addProperty("min_protocol_version", 1);
+                updated.addProperty("max_protocol_version", 1);
+                updated.addProperty("update_required", false);
+                updated.addProperty("update_available", false);
+                notice.add("compatibility", updated);
+                active.get().sendEnvelope("control", "compat.status", "", notice, null);
+
+                assertTrue(liveCompatUpdated.await(5, TimeUnit.SECONDS));
+                assertEquals(CompatibilityInfo.Status.LATEST, client.compatibility().status());
+
+                // Convenience BridgePlayer timeout overload works cleanly after unknown event + compat.status.
+                assertTrue(client.player("Steve").login(Duration.ofSeconds(2)).get(5, TimeUnit.SECONDS).allowed());
+            } finally {
+                client.close();
+                client.whenClosed().get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
 }

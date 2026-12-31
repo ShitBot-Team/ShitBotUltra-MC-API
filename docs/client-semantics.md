@@ -8,11 +8,11 @@
 
 `close()` 非阻塞且可重复；即使尚未 start 也会完成关闭。`whenClosed()` 表示协议循环结束、网络取消和自有执行器关闭已发起，不能据此认为外部平台调度的任务被强制终止。客户端关闭或永久失败后重新创建实例才可恢复。实例从创建到关闭保持同一个 boot ID；普通重连复用实例。重新创建客户端视作游戏接入实例重新启动，内存去重记录不延续，不能重试旧的未知动作。
 
-状态为 NEW → CONNECTING → HANDSHAKING → SYNCHRONIZING（按需）→ READY；暂时断线进入 BACKOFF，永久配置 / 鉴权 / 协议错误进入 FAILED，主动关闭进入 CLOSED。HTTP 409 / 暂时网络故障按退避处理；400、401、403、404、重定向或不兼容协议停止重试。修正配置后重建客户端。
+状态为 NEW → CONNECTING → HANDSHAKING → SYNCHRONIZING（按需）→ READY；暂时断线进入 BACKOFF，永久配置 / 鉴权 / 协议 / 版本不兼容错误进入 FAILED，主动关闭进入 CLOSED。HTTP 409 / 暂时网络故障按退避处理；400、401、403、404、426、重定向、`handshake.rejected` 或不兼容协议停止重试。HTTP 426、`handshake.rejected` 或 `welcome.protocol_version` 不匹配会以 `INCOMPATIBLE_VERSION` 永久失败并在 `ConnectionStatus.errorMessage()` 与 `compatibility()` 中提供更新提示与经校验的 `https://` 更新链接；非破坏性旧版本（`OUTDATED`）仍进入 READY 并通过 `compatibility().needsUpdate()` 提示更新。修正或更新版本后重建客户端。
 
-端点固定为 `ws(s)://host[:port]/bridge/v1`，拒绝 URL 凭据、查询参数、fragment 和重定向。回环以外要求 wss，保留 TLS 正常证书校验。节点 Token 只放在 Authorization header，连接时调用供应器重新取得；Token 采用 32–4096 个不含空白的可打印 ASCII 字符。Core 自动生成的凭据符合该格式。每次 WebSocket 握手同时发送 `X-SBU-Node-ID` 与 `X-SBU-Client: sbu-mc-api`（匹配 `^sbu([-/][a-zA-Z0-9_.-]{1,32})?$`，长度 3..40）。
+端点固定为 `ws(s)://host[:port]/bridge/v1`，拒绝 URL 凭据、查询参数、fragment 和重定向。回环以外要求 wss，保留 TLS 正常证书校验。节点 Token 只放在 Authorization header，连接时调用供应器重新取得；Token 采用 32–4096 个不含空白的可打印 ASCII 字符。Core 自动生成的凭据符合该格式。每次 WebSocket 握手同时发送 `X-SBU-Node-ID`、`X-SBU-Client: sbu-mc-api`（匹配 `^sbu([-/][a-zA-Z0-9_.-]{1,32})?$`，长度 3..40）与 `X-SBU-MC-API-Version`（当前 MC API 版本）。
 
-每条出站信封都包含 `"sbu": "sbu-bridge-v1"`（`Protocol.SBU_TAG`）；每条入站信封（`welcome`、`ack`、`request`、`snapshot.required`、`event.rejected`、`response`）都会在分发前严格校验 `"sbu"` 字段是否符合 `Protocol.isValidSbuTag`，缺失或格式非法按永久协议违规（`INVALID_RESPONSE` → `FAILED`）拒绝并断开连接。
+每条出站信封都包含 `"sbu": "sbu-bridge-v1"`（`Protocol.SBU_TAG`）；每条入站信封（`welcome`、`handshake.rejected`、`compat.status`、`ack`、`request`、`snapshot.required`、`event.rejected`、`response`）都会在分发前严格校验 `"sbu"` 字段是否符合 `Protocol.isValidSbuTag`，缺失或格式非法按永久协议违规（`INVALID_RESPONSE` → `FAILED`）拒绝并断开连接。`welcome` 中 `heartbeat_seconds` 兼容 5–120 秒，`max_message_bytes` 兼容 64 KiB–16 MiB（出站上限取客户端与 Core 两者较小值）；未知的非关键服务端 `event` 信封会被安全忽略以提升前向兼容性。
 
 连接 / 握手预算为 10 秒。OkHttp 自动回应 WebSocket ping，并发送 20 秒间隔 ping；Core 同样有自己的 ping 检测。Core 禁用压缩，本客户端拒绝协商出的扩展。网络库可能先将整个帧组装为字符串，随后才检查 3 MiB 限额；应用层字节配额不是堆内存硬隔离。
 

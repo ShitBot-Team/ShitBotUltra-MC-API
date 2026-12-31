@@ -89,6 +89,59 @@ final class ApiModelsTest {
 
         BridgeException ex = new BridgeException("RESULT_UNKNOWN", "timed out");
         assertTrue(ex.resultUnknown());
+        assertFalse(ex.incompatibleVersion());
+        BridgeException incompat = new BridgeException("INCOMPATIBLE_VERSION", "please update");
+        assertTrue(incompat.incompatibleVersion());
+        assertTrue(new BridgeException("UPDATE_REQUIRED", "please update").incompatibleVersion());
+    }
+
+    @Test
+    void versionCompatibilityAndStatusHelpersEnforceContracts() {
+        assertNotNull(Protocol.API_VERSION);
+        assertFalse(Protocol.API_VERSION.trim().isEmpty());
+        assertFalse(Protocol.API_VERSION.contains("${"));
+        assertTrue(Protocol.isSupportedProtocolVersion(Protocol.VERSION));
+        assertFalse(Protocol.isSupportedProtocolVersion(0));
+        assertFalse(Protocol.isSupportedProtocolVersion(999));
+        assertTrue(Protocol.FEATURES.contains("compat.v1"));
+        assertTrue(Protocol.FEATURES.contains("telemetry.push"));
+
+        assertEquals("https://github.com/ShitBot-Team/ShitBotUltra-MC-API/releases",
+                Protocol.safeHttpsUrl("https://github.com/ShitBot-Team/ShitBotUltra-MC-API/releases"));
+        assertEquals("", Protocol.safeHttpsUrl("http://example.com/releases"));
+        assertEquals("", Protocol.safeHttpsUrl("javascript:alert(1)"));
+        assertEquals("", Protocol.safeHttpsUrl("https://user:pass@example.com/releases"));
+
+        assertEquals(CompatibilityInfo.Status.UNKNOWN, CompatibilityInfo.Status.fromWire("future_status"));
+        assertEquals(CompatibilityInfo.Status.OUTDATED, CompatibilityInfo.Status.fromWire("outdated"));
+
+        CompatibilityInfo unknown = CompatibilityInfo.unknown(Protocol.API_VERSION);
+        assertTrue(unknown.isCompatible());
+        assertFalse(unknown.needsUpdate());
+        assertEquals(CompatibilityInfo.Status.UNKNOWN, unknown.status());
+
+        CompatibilityInfo incompat = CompatibilityInfo.incompatible(
+                "2.0.0", 2, 2, 2, 1, "0.2.0", "1.0.0", "0.3.0", "0.3.0",
+                "Core requires update", "https://github.com/ShitBot-Team/ShitBotUltra-MC-API/releases");
+        assertFalse(incompat.isCompatible());
+        assertTrue(incompat.needsUpdate());
+        assertTrue(incompat.updateRequired());
+        assertTrue(incompat.updateAvailable());
+        assertEquals("2.0.0", incompat.coreVersion());
+
+        ConnectionStatus legacyStatus = new ConnectionStatus(ConnectionState.READY, "s1", 0, null, "");
+        assertTrue(legacyStatus.isReady());
+        assertEquals("", legacyStatus.errorMessage());
+        assertEquals(CompatibilityInfo.Status.UNKNOWN, legacyStatus.compatibility().status());
+        assertTrue(legacyStatus.toString().contains("READY"));
+
+        LoginDecision secretDecision = new LoginDecision(false, "bind", "12345678", Instant.now().plusSeconds(60));
+        assertFalse(secretDecision.toString().contains("12345678"));
+        assertTrue(secretDecision.toString().contains("hasCode=true"));
+
+        ServerPerformance jvmPerf = ServerPerformance.builder().currentJvmMemory().onlinePlayers(0).maxPlayers(20).build();
+        assertTrue(jvmPerf.maxMemoryBytes() > 0L);
+        assertTrue(jvmPerf.usedMemoryBytes() >= 0L);
     }
 
     @Test

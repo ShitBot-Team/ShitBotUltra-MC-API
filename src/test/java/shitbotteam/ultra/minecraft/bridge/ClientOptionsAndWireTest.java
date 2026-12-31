@@ -31,6 +31,13 @@ final class ClientOptionsAndWireTest {
                 .onChat((msg, cancel) -> CompletableFuture.completedFuture(null))
                 .build();
         assertEquals("node-1", loopback.nodeId);
+        assertEquals("node-1", loopback.nodeId());
+        assertEquals("main", loopback.networkId());
+        assertEquals("survival", loopback.serverId());
+        assertEquals("unknown", loopback.adapterVersion());
+        assertEquals(Protocol.API_VERSION, loopback.mcApiVersion());
+        assertEquals(IdentityMode.OFFLINE, loopback.identityMode());
+        assertTrue(loopback.capabilities().contains(Capabilities.CHAT_SEND));
         assertEquals(Duration.ofSeconds(5), loopback.requestTimeout);
         assertTrue(loopback.actions.containsKey(Capabilities.CHAT_SEND));
 
@@ -250,5 +257,87 @@ final class ClientOptionsAndWireTest {
         assertEquals("", emptyPhRes.result());
         assertThrows(BridgeException.class, () -> Payloads.placeholderResolveResult(JsonData.of(
                 "{\"player\":{\"name\":\"Alex\",\"identity_mode\":\"offline\"},\"text\":\"%player_name%\"}")));
+    }
+
+    @Test
+    void protocolNegotiatorBuildsVersionedHelloAndParsesCompatEnvelopes() {
+        ClientOptions opts = ClientOptions.builder()
+                .endpoint("ws://127.0.0.1:17880/bridge/v1")
+                .node("n1").network("main").server("srv")
+                .identityMode(IdentityMode.OFFLINE).token(TOKEN)
+                .adapterVersion("1.2.3").platform("paper").minecraftVersion("1.21.4")
+                .onChat((m, c) -> CompletableFuture.completedFuture(null))
+                .build();
+
+        JsonObject hello = ProtocolNegotiator.buildHello(opts, "boot-1");
+        assertEquals(Protocol.API_VERSION, hello.get("mc_api_version").getAsString());
+        assertEquals("1.2.3", hello.get("adapter_version").getAsString());
+        assertEquals(Protocol.MIN_SUPPORTED_VERSION, hello.get("min_protocol_version").getAsInt());
+        assertEquals(Protocol.MAX_SUPPORTED_VERSION, hello.get("max_protocol_version").getAsInt());
+        assertTrue(hello.getAsJsonArray("protocol_versions").size() >= 1);
+        assertTrue(hello.getAsJsonArray("features").size() >= 1);
+
+        // Legacy welcome (without compatibility fields) stays compatible.
+        JsonObject legacyWelcome = new JsonObject();
+        legacyWelcome.addProperty("protocol_version", 1);
+        legacyWelcome.addProperty("session_id", "sess-legacy");
+        legacyWelcome.addProperty("server_time", Instant.now().toString());
+        legacyWelcome.addProperty("heartbeat_seconds", 20);
+        legacyWelcome.addProperty("max_message_bytes", Protocol.MAX_MESSAGE_BYTES);
+        legacyWelcome.addProperty("resume_sequence", 0);
+        legacyWelcome.addProperty("snapshot_required", false);
+        ProtocolNegotiator.NegotiatedWelcome parsedLegacy = ProtocolNegotiator.parseWelcome(1, legacyWelcome, opts);
+        assertEquals(CompatibilityInfo.Status.COMPATIBLE, parsedLegacy.compatibility.status());
+        assertEquals(Protocol.MAX_MESSAGE_BYTES, parsedLegacy.maxMessageBytes);
+
+        // Newer additive welcome with flexible heartbeat, larger server limit, and outdated notice.
+        JsonObject modernWelcome = legacyWelcome.deepCopy();
+        modernWelcome.addProperty("heartbeat_seconds", 30);
+        modernWelcome.addProperty("max_message_bytes", 8 * 1024 * 1024);
+        modernWelcome.addProperty("future_optional_field", "ignored");
+        JsonObject compat = new JsonObject();
+        compat.addProperty("status", "outdated");
+        compat.addProperty("core_version", "1.5.0");
+        compat.addProperty("core_protocol_version", 1);
+        compat.addProperty("min_protocol_version", 1);
+        compat.addProperty("max_protocol_version", 2);
+        compat.addProperty("latest_mc_api_version", "0.3.0");
+        compat.addProperty("update_required", false);
+        compat.addProperty("update_available", true);
+        compat.addProperty("message", "Update available");
+        compat.addProperty("update_url", "https://github.com/ShitBot-Team/ShitBotUltra-MC-API/releases");
+        modernWelcome.add("compatibility", compat);
+        ProtocolNegotiator.NegotiatedWelcome parsedModern = ProtocolNegotiator.parseWelcome(1, modernWelcome, opts);
+        assertEquals(30, parsedModern.heartbeatSeconds);
+        assertEquals(Protocol.MAX_MESSAGE_BYTES, parsedModern.maxMessageBytes);
+        assertEquals(CompatibilityInfo.Status.OUTDATED, parsedModern.compatibility.status());
+        assertTrue(parsedModern.compatibility.updateAvailable());
+        assertEquals("0.3.0", parsedModern.compatibility.latestMcApiVersion());
+
+        // handshake.rejected envelope with future protocol_version = 2 parses cleanly.
+        JsonObject rejFrame = new JsonObject();
+        rejFrame.addProperty("protocol_version", 2);
+        JsonObject rejPayload = new JsonObject();
+        rejPayload.addProperty("code", "INCOMPATIBLE_VERSION");
+        rejPayload.addProperty("message", "Core requires v2");
+        rejPayload.addProperty("core_protocol_version", 2);
+        rejPayload.addProperty("min_protocol_version", 2);
+        rejPayload.addProperty("max_protocol_version", 2);
+        JsonObject rejCompat = new JsonObject();
+        rejCompat.addProperty("status", "incompatible");
+        rejCompat.addProperty("core_version", "2.0.0");
+        rejCompat.addProperty("core_protocol_version", 2);
+        rejCompat.addProperty("min_protocol_version", 2);
+        rejCompat.addProperty("max_protocol_version", 2);
+        rejCompat.addProperty("min_mc_api_version", "1.0.0");
+        rejCompat.addProperty("update_required", true);
+        rejCompat.addProperty("update_url", "http://insecure.example.com");
+        rejPayload.add("compatibility", rejCompat);
+        rejFrame.add("payload", rejPayload);
+        ProtocolNegotiator.RejectedHandshake rejected = ProtocolNegotiator.parseHandshakeRejected(rejFrame, "1.2.3");
+        assertEquals("INCOMPATIBLE_VERSION", rejected.code);
+        assertEquals(CompatibilityInfo.Status.INCOMPATIBLE, rejected.compatibility.status());
+        assertTrue(rejected.compatibility.updateRequired());
+        assertEquals("", rejected.compatibility.updateUrl());
     }
 }
