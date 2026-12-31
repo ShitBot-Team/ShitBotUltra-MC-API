@@ -42,3 +42,10 @@ jobs:
           ENTRIES=$(jar tf "${JAR}" | tr -d '\r')
           printf '%s\n' "${ENTRIES}" | grep -Fqx 'META-INF/shitbotultra/LICENSE'
           printf '%s\n' "${ENTRIES}" | grep -Fqx 'META-INF/shitbotultra/THIRD_PARTY_NOTICES.md'
+          printf '%s\n' "${ENTRIES}" | grep -Fqx 'shitbotteam/ultra/minecraft/api/mc-api.properties'
+          PROPS=$(unzip -p "${JAR}" 'shitbotteam/ultra/minecraft/api/mc-api.properties' | tr -d '\r')
+          test -n "${PROPS}"
+          if printf '%s\n' "${PROPS}" | grep -q '\${'; then
+            echo "Unexpanded placeholder found in mc-api.properties: ${PROPS}" >&2
+            exit 1
+          fi
